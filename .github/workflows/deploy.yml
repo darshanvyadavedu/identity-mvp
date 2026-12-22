@@ -62,14 +62,14 @@ jobs:
             PROVIDER=azure
             DOC_PROVIDER=azure
             AZURE_FACE_LIST_ID=identity-verification
+            AZURE_FACE_ENDPOINT=https://eastus.api.cognitive.microsoft.com/
+            AZURE_DOCUMENT_ENDPOINT=https://officialmedia.cognitiveservices.azure.com/
           secrets: |
             DATABASE_URL=identity-database-url:latest
             JWT_SECRET=oauth-jwt-secret:latest
             HMAC_SECRET=identity-hmac-secret:latest
             ENCRYPTION_KEY=identity-encryption-key:latest
-            AZURE_FACE_ENDPOINT=azure-face-endpoint:latest
             AZURE_FACE_KEY=azure-face-key:latest
-            AZURE_DOCUMENT_ENDPOINT=azure-document-endpoint:latest
             AZURE_DOCUMENT_KEY=azure-document-key:latest
           flags: |
             --service-account=identity-sa@causal-scarab-465420-n2.iam.gserviceaccount.com
