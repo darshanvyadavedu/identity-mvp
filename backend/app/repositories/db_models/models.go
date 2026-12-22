@@ -15,17 +15,13 @@ func setUUID(id *string) {
 
 // ── User ──────────────────────────────────────────────────────────────────────
 
-// User mirrors the public.users table. When Supabase Auth is active, user_id
-// equals the Supabase auth.users UUID and custom_username is set to the same
-// value. username_hash and password_hash are left empty because authentication
-// is delegated to Supabase.
+// User mirrors public.users, which oauth-service owns. user_id is the "id" claim in the
+// app token and user:<id> in OpenFGA.
 type User struct {
-	UserID         string    `gorm:"primaryKey;column:user_id"`
-	CustomUsername string    `gorm:"column:custom_username;not null;uniqueIndex"`
-	UsernameHash   string    `gorm:"column:username_hash;not null"`
-	PasswordHash   string    `gorm:"column:password_hash;not null"`
-	Email          string    `gorm:"column:email;not null"`
-	IDVerified     bool      `gorm:"column:id_verified;default:false"`
+	UserID         string  `gorm:"primaryKey;column:user_id"`
+	Email          string  `gorm:"column:email;not null"`
+	CustomUsername *string `gorm:"column:custom_username"`
+	IDVerified     bool    `gorm:"column:id_verified;default:false"`
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -33,13 +29,13 @@ type User struct {
 // ── VerificationSession ───────────────────────────────────────────────────────
 
 type VerificationSession struct {
-	SessionID         string     `gorm:"primaryKey;column:session_id"`
-	UserID            string     `gorm:"column:user_id;not null;index"`
-	ModuleType        string     `gorm:"column:module_type;default:ID"`
-	Status            string     `gorm:"column:status;default:pending"`
-	DecisionStatus    string     `gorm:"column:decision_status;default:pending"`
-	Provider          string     `gorm:"column:provider"`
-	ProviderSessionID string     `gorm:"column:provider_session_id"`
+	SessionID         string `gorm:"primaryKey;column:session_id"`
+	UserID            string `gorm:"column:user_id;not null;index"`
+	ModuleType        string `gorm:"column:module_type;default:ID"`
+	Status            string `gorm:"column:status;default:pending"`
+	DecisionStatus    string `gorm:"column:decision_status;default:pending"`
+	Provider          string `gorm:"column:provider"`
+	ProviderSessionID string `gorm:"column:provider_session_id"`
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -52,15 +48,15 @@ func (s *VerificationSession) BeforeCreate(_ *gorm.DB) error {
 // ── BiometricCheck ────────────────────────────────────────────────────────────
 
 type BiometricCheck struct {
-	CheckID        string    `gorm:"primaryKey;column:check_id"`
-	SessionID      string    `gorm:"column:session_id;not null;index"`
-	UserID         string    `gorm:"column:user_id;not null;index"`
-	EntityType     string    `gorm:"column:entity_type;not null"`
-	Status         string    `gorm:"column:status;default:pending"`
-	AttemptNumber  int       `gorm:"column:attempt_number;default:1"`
-	EntityValue    []byte    `gorm:"column:entity_value;type:jsonb"`
-	ReferenceImage *string   `gorm:"column:reference_image;type:text"`
-	RawResponse    []byte    `gorm:"column:raw_response;type:jsonb"`
+	CheckID        string  `gorm:"primaryKey;column:check_id"`
+	SessionID      string  `gorm:"column:session_id;not null;index"`
+	UserID         string  `gorm:"column:user_id;not null;index"`
+	EntityType     string  `gorm:"column:entity_type;not null"`
+	Status         string  `gorm:"column:status;default:pending"`
+	AttemptNumber  int     `gorm:"column:attempt_number;default:1"`
+	EntityValue    []byte  `gorm:"column:entity_value;type:jsonb"`
+	ReferenceImage *string `gorm:"column:reference_image;type:text"`
+	RawResponse    []byte  `gorm:"column:raw_response;type:jsonb"`
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }

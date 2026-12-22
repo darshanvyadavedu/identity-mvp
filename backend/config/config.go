@@ -63,9 +63,11 @@ type Config struct {
 	LinkedInClientSecret string
 	LinkedInRedirectURI  string
 
-	// Supabase — SupabaseJWTSecret is the JWT secret from the Supabase dashboard
-	// (Settings → API → JWT Secret). Leave empty to skip JWT validation in dev mode.
-	SupabaseJWTSecret string
+	// JWTSecret verifies the HS256 app tokens oauth-service issues. Required.
+	JWTSecret string
+
+	// GoogleCloudProject, when set, makes request logs link to Cloud Trace.
+	GoogleCloudProject string
 }
 
 var cfg *Config
@@ -117,7 +119,8 @@ func load() *Config {
 		LinkedInClientSecret: os.Getenv("LINKEDIN_CLIENT_SECRET"),
 		LinkedInRedirectURI:  os.Getenv("LINKEDIN_REDIRECT_URI"),
 
-		SupabaseJWTSecret: os.Getenv("SUPABASE_JWT_SECRET"),
+		JWTSecret:          os.Getenv("JWT_SECRET"),
+		GoogleCloudProject: os.Getenv("GOOGLE_CLOUD_PROJECT"),
 	}
 }
 

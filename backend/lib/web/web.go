@@ -28,6 +28,9 @@ func (r *Request) Context() context.Context { return r.ctx }
 
 func (r *Request) Header(key string) string { return r.raw.Header.Get(key) }
 
+// SetHeader replaces a request header, e.g. with a value a middleware has verified.
+func (r *Request) SetHeader(key, value string) { r.raw.Header.Set(key, value) }
+
 func (r *Request) Param(name string) string { return r.params.ByName(name) }
 
 func (r *Request) FormValue(key string) string { return r.raw.FormValue(key) }

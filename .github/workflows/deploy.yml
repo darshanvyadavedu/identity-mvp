@@ -1,0 +1,80 @@
+name: Build and deploy the identity service
+
+on:
+  push:
+    branches: [ main ]
+    paths: [ 'backend/**', '.github/workflows/deploy.yml' ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  IMAGE: us-central1-docker.pkg.dev/causal-scarab-465420-n2/identity-service/identity-service:${{ github.sha }}
+
+defaults:
+  run:
+    working-directory: backend
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+      - run: go vet ./... && go build ./...
+
+  deploy:
+    needs: test
+    # Pull requests only build.
+    if: github.event_name == 'push'
+    concurrency: deploy
+    # id-token lets the job sign in to Google without a stored key.
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/383080170437/locations/global/workloadIdentityPools/github/providers/github
+          service_account: deploy-identity@causal-scarab-465420-n2.iam.gserviceaccount.com
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push image
+        run: |
+          gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      - name: Deploy to Cloud Run
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          project_id: causal-scarab-465420-n2
+          service: identity-service
+          region: us-central1
+          image: ${{ env.IMAGE }}
+          env_vars: |
+            GOOGLE_CLOUD_PROJECT=causal-scarab-465420-n2
+            PROVIDER=azure
+            DOC_PROVIDER=azure
+            AZURE_FACE_LIST_ID=identity-verification
+          secrets: |
+            DATABASE_URL=identity-database-url:latest
+            JWT_SECRET=oauth-jwt-secret:latest
+            HMAC_SECRET=identity-hmac-secret:latest
+            ENCRYPTION_KEY=identity-encryption-key:latest
+            AZURE_FACE_ENDPOINT=azure-face-endpoint:latest
+            AZURE_FACE_KEY=azure-face-key:latest
+            AZURE_DOCUMENT_ENDPOINT=azure-document-endpoint:latest
+            AZURE_DOCUMENT_KEY=azure-document-key:latest
+          flags: |
+            --service-account=identity-sa@causal-scarab-465420-n2.iam.gserviceaccount.com
+            --port=8080
+            --memory=512Mi
+            --cpu=1
+            --min-instances=0
+            --max-instances=5

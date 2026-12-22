@@ -15,6 +15,7 @@ import (
 	"user-authentication/config"
 	"user-authentication/lib/db"
 	"user-authentication/lib/web/middlewares"
+	"user-authentication/lib/web/trace"
 	v1 "user-authentication/routes/v1"
 )
 
@@ -24,6 +25,10 @@ func main() {
 	}
 
 	cfg := config.Get()
+	trace.Setup(cfg.GoogleCloudProject)
+	if cfg.JWTSecret == "" {
+		log.Fatal("JWT_SECRET is not set")
+	}
 
 	db.Connect()
 
@@ -35,7 +40,7 @@ func main() {
 		WriteTimeout: 30 * time.Second,
 		ReadTimeout:  30 * time.Second,
 		IdleTimeout:  60 * time.Second,
-		Handler:      middlewares.WithCORS(router),
+		Handler:      trace.Middleware(middlewares.WithCORS(router)),
 	}
 
 	go func() {
