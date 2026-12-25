@@ -53,7 +53,7 @@ func (e *consentEndpoint) storeConsent(req *web.Request) web.Response {
 		Fields:    body.Fields,
 	})
 	if svcErr != nil {
-		return web.ErrWithStatus(svcErr.Description(), svcErr.HttpStatus())
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
 	}
 
 	return web.NewResponse(map[string]any{

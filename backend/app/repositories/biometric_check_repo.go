@@ -17,6 +17,10 @@ type BiometricCheckRepoInterface interface {
 	CountBySessionAndType(db *gorm.DB, sessionID string, entityType models.EntityType) (int64, error)
 	UpdateStatus(db *gorm.DB, checkID string, status models.CheckStatus) error
 	UpdateEntityValue(db *gorm.DB, checkID string, entityValue []byte, rawResponse []byte, referenceImage *string) error
+	// PurgeSession deletes the session's face images and raw provider answers. With keepDocText
+	// the text read from the ID stays for the optional "save my details" step (purged within
+	// 24 hours by public.purge_identity_data); otherwise it goes too.
+	PurgeSession(db *gorm.DB, sessionID string, keepDocText bool) error
 }
 
 type biometricCheckRepo struct{}
@@ -118,4 +122,16 @@ func fromDBCheck(row *dbmodels.BiometricCheck) *models.BiometricCheck {
 		CreatedAt:      row.CreatedAt,
 		UpdatedAt:      row.UpdatedAt,
 	}
+}
+
+func (r *biometricCheckRepo) PurgeSession(db *gorm.DB, sessionID string, keepDocText bool) error {
+	err := db.Model(&dbmodels.BiometricCheck{}).
+		Where("session_id = ?", sessionID).
+		Updates(map[string]any{"reference_image": nil, "raw_response": nil}).Error
+	if err != nil || keepDocText {
+		return err
+	}
+	return db.Model(&dbmodels.BiometricCheck{}).
+		Where("session_id = ? AND entity_type = ?", sessionID, string(models.EntityTypeDocScan)).
+		Update("entity_value", nil).Error
 }

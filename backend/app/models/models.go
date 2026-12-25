@@ -29,6 +29,9 @@ type VerificationSession struct {
 	DecisionStatus    DecisionStatus
 	Provider          string
 	ProviderSessionID string
+	DocumentType      string
+	FailureReason     string
+	ConsentID         string
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }

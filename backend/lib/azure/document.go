@@ -77,13 +77,21 @@ func (c *documentClient) analyzeID(ctx context.Context, imgBytes []byte) (*provi
 }
 
 func parseDocResult(raw []byte) (*provider.DocumentData, []byte, error) {
+	type addressValue struct {
+		City       string `json:"city"`
+		State      string `json:"state"`
+		PostalCode string `json:"postalCode"`
+	}
 	var result struct {
 		AnalyzeResult struct {
 			Documents []struct {
 				DocType string `json:"docType"`
 				Fields  map[string]struct {
-					ValueString string `json:"valueString"`
-					Content     string `json:"content"`
+					ValueString        string        `json:"valueString"`
+					ValueDate          string        `json:"valueDate"`
+					ValueCountryRegion string        `json:"valueCountryRegion"`
+					ValueAddress       *addressValue `json:"valueAddress"`
+					Content            string        `json:"content"`
 				} `json:"fields"`
 			} `json:"documents"`
 		} `json:"analyzeResult"`
@@ -97,12 +105,16 @@ func parseDocResult(raw []byte) (*provider.DocumentData, []byte, error) {
 	}
 	d := result.AnalyzeResult.Documents[0]
 	doc.DocumentType = d.DocType
+	// Typed values first (dates as YYYY-MM-DD, countries as ISO codes), then the printed text.
 	get := func(key string) string {
-		if f, ok := d.Fields[key]; ok {
-			if f.ValueString != "" {
-				return f.ValueString
+		f, ok := d.Fields[key]
+		if !ok {
+			return ""
+		}
+		for _, v := range []string{f.ValueDate, f.ValueCountryRegion, f.ValueString, f.Content} {
+			if v != "" {
+				return v
 			}
-			return f.Content
 		}
 		return ""
 	}
@@ -112,6 +124,10 @@ func parseDocResult(raw []byte) (*provider.DocumentData, []byte, error) {
 	doc.IDNumber = get("DocumentNumber")
 	doc.Expiry = get("DateOfExpiration")
 	doc.IssuingCountry = get("CountryRegion")
+	doc.Region = get("Region")
 	doc.Address = get("Address")
+	if a := d.Fields["Address"].ValueAddress; a != nil {
+		doc.City, doc.State, doc.PostalCode = a.City, a.State, a.PostalCode
+	}
 	return doc, raw, nil
 }

@@ -3,7 +3,9 @@ package services
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"net/http"
+	"strings"
+	"time"
 
 	"user-authentication/app/models"
 	"user-authentication/app/repositories"
@@ -20,11 +22,15 @@ type UploadDocumentParams struct {
 	DocBytes  []byte
 }
 
-// UploadDocumentResult holds the output for UploadDocument.
+// UploadDocumentResult holds the output for UploadDocument. It carries only what the app
+// shows: no name, birth date, document number or address goes back.
 type UploadDocumentResult struct {
 	SessionID      string
 	DecisionStatus string
-	Document       *provider.DocumentData
+	DocumentType   string
+	ExpiresOn      string // YYYY-MM-DD, when the verification stops counting
+	StateClaim     string // e.g. "CA, US"; empty for passports
+	CityClaim      string // e.g. "Tracy, CA, US"
 	FaceMatch      FaceMatchSummary
 }
 
@@ -45,8 +51,20 @@ type documentService struct {
 	checkRepo   repositories.BiometricCheckRepoInterface
 	hashRepo    repositories.IdentityHashRepoInterface
 	auditRepo   repositories.AuditRepoInterface
+	consentRepo repositories.BiometricConsentRepoInterface
 	doc         provider.DocumentProvider
 	face        provider.FaceProvider
+	now         func() time.Time
+	// markVerified records the passed check: the user, their claims and the ID's hash.
+	markVerified func(tx *gorm.DB, v verifiedUser) error
+}
+
+// verifiedUser is everything saved when a check passes, in one transaction.
+type verifiedUser struct {
+	UserID      string
+	At, Expires time.Time
+	State, City string
+	DocHash     *models.IdentityHash // nil when the same user verified this ID before
 }
 
 // DocumentServiceOption configures a documentService.
@@ -59,9 +77,12 @@ func NewDocumentService(opts ...DocumentServiceOption) DocumentServiceInterface 
 		checkRepo:   repositories.NewBiometricCheckRepo(),
 		hashRepo:    repositories.NewIdentityHashRepo(),
 		auditRepo:   repositories.NewAuditRepo(),
+		consentRepo: repositories.NewBiometricConsentRepo(),
 		doc:         ActiveDoc(),
 		face:        ActiveFace(),
+		now:         time.Now,
 	}
+	svc.markVerified = svc.saveVerified
 	for _, opt := range opts {
 		opt(svc)
 	}
@@ -84,8 +105,35 @@ func ConfigureDocAuditRepo(r repositories.AuditRepoInterface) DocumentServiceOpt
 	return func(s *documentService) { s.auditRepo = r }
 }
 
+func ConfigureDocConsentRepo(r repositories.BiometricConsentRepoInterface) DocumentServiceOption {
+	return func(s *documentService) { s.consentRepo = r }
+}
+
+func ConfigureDocProviders(doc provider.DocumentProvider, face provider.FaceProvider) DocumentServiceOption {
+	return func(s *documentService) { s.doc, s.face = doc, face }
+}
+
+func ConfigureDocClock(now func() time.Time) DocumentServiceOption {
+	return func(s *documentService) { s.now = now }
+}
+
+// ConfigureDocMarkVerified replaces the transaction that records a pass (for testing).
+func ConfigureDocMarkVerified(f func(tx *gorm.DB, v verifiedUser) error) DocumentServiceOption {
+	return func(s *documentService) { s.markVerified = f }
+}
+
+var failureMessages = map[string]string{
+	CodeDocUnsupported:    "Please use a US driver's license, a US state ID or a passport.",
+	CodeDocUnreadable:     "We couldn't read your ID. Take the photo again in good light, with the whole card in view.",
+	CodeDocExpired:        "This ID has expired. Please use a valid one.",
+	CodeUnder18:           "You must be 18 or older to verify.",
+	CodeFaceMismatch:      "Your selfie doesn't match the photo on your ID.",
+	CodeDuplicateIdentity: "This ID or face is already used to verify another account.",
+}
+
 func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, params *UploadDocumentParams) (*UploadDocumentResult, ServiceErrorInterface) {
 	cfg := config.Get()
+	now := svc.now()
 
 	// 1. Load session and verify state.
 	session, err := svc.sessionRepo.GetBySessionAndUser(db, params.SessionID, params.UserID)
@@ -93,7 +141,7 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 		return nil, ErrNotFound("session not found")
 	}
 	if session.Status != models.SessionStatusLivenessPassed {
-		return nil, ErrBadRequest(fmt.Sprintf("liveness check must pass first (current status: %s)", session.Status))
+		return nil, ErrCoded(CodeLivenessRequired, "Complete the live selfie check first.", http.StatusBadRequest)
 	}
 
 	// 2. Load liveness reference image from biometric check.
@@ -102,14 +150,26 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 		return nil, ErrInternalServer("liveness check record not found")
 	}
 	if livenessCheck.ReferenceImage == "" {
-		return nil, ErrBadRequest("no liveness reference image on record")
+		return nil, ErrCoded(CodeLivenessRequired, "Complete the live selfie check first.", http.StatusBadRequest)
 	}
 	refBytes, err := dataURLToBytes(livenessCheck.ReferenceImage)
 	if err != nil {
 		return nil, ErrInternalServer("decode reference image: " + err.Error())
 	}
 
-	// 3. Create doc_scan biometric check.
+	// Every failure ends the session and deletes what was captured.
+	fail := func(code, docType string) (*UploadDocumentResult, ServiceErrorInterface) {
+		_ = svc.sessionRepo.Finish(db, params.SessionID, string(models.DecisionStatusFailed), docType, code)
+		_ = svc.checkRepo.PurgeSession(db, params.SessionID, false)
+		svc.audit(db, params, "document_rejected", map[string]any{"reason": code, "documentType": docType})
+		status := http.StatusUnprocessableEntity
+		if code == CodeDuplicateIdentity {
+			status = http.StatusConflict
+		}
+		return nil, ErrCoded(code, failureMessages[code], status)
+	}
+
+	// 3. Read the document. Only the parsed fields are kept, never the provider's raw answer.
 	docAttempts, _ := svc.checkRepo.CountBySessionAndType(db, params.SessionID, models.EntityTypeDocScan)
 	docCheck, err := svc.checkRepo.Create(db, &models.BiometricCheck{
 		SessionID:     params.SessionID,
@@ -121,42 +181,43 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 	if err != nil {
 		return nil, ErrInternalServer("create doc scan check: " + err.Error())
 	}
-
-	// 4. OCR — AnalyzeID via provider.
-	docData, rawDocJSON, docExtractErr := svc.doc.AnalyzeID(ctx, params.DocBytes)
-	if docData == nil {
-		docData = &provider.DocumentData{}
+	docData, _, docErr := svc.doc.AnalyzeID(ctx, params.DocBytes)
+	if docErr != nil || docData == nil {
+		_ = svc.checkRepo.UpdateStatus(db, docCheck.CheckID, models.CheckStatusFailed)
+		return fail(CodeDocUnreadable, "")
 	}
-	docCheckStatus := models.CheckStatusSucceeded
-	if docExtractErr != nil {
-		docCheckStatus = models.CheckStatusFailed
-	}
-	_ = svc.checkRepo.UpdateStatus(db, docCheck.CheckID, docCheckStatus)
 
+	// 4. The ID rules: accepted type, readable, not expired, 18+.
+	checked, code := checkDocument(docData, now)
+	if code != "" {
+		_ = svc.checkRepo.UpdateStatus(db, docCheck.CheckID, models.CheckStatusFailed)
+		return fail(code, checked.Type)
+	}
+	_ = svc.checkRepo.UpdateStatus(db, docCheck.CheckID, models.CheckStatusSucceeded)
 	entityJSON, _ := json.Marshal(docData)
-	_ = svc.checkRepo.UpdateEntityValue(db, docCheck.CheckID, entityJSON, rawDocJSON, nil)
+	_ = svc.checkRepo.UpdateEntityValue(db, docCheck.CheckID, entityJSON, nil, nil)
 
-	// 5. Identity duplicate check + hash storage.
-	if docData.FirstName != "" && docData.DOB != "" {
-		combo := docData.FirstName + "|" + docData.DOB
-		blindIdx := computeHMAC(combo, cfg.HMACSecret)
-		existing, findErr := svc.hashRepo.FindByFieldAndBlindIndex(db, "first_name_dob", blindIdx)
-		if findErr == nil && existing != nil {
-			if existing.UserID != params.UserID {
-				return nil, ErrConflict("An account is already verified with this identity.")
-			}
-			return nil, ErrConflict("This account has already been verified.")
-		}
-		_ = svc.hashRepo.Create(db, &models.IdentityHash{
+	// 5. One ID, one account: a blind index of the document's type, issuer and number.
+	docKey := checked.Type + "|" + checked.Region + "|" + normalizeDocNumber(docData.IDNumber)
+	blindIdx := computeHMAC(docKey, cfg.HMACSecret)
+	var docHash *models.IdentityHash
+	existing, findErr := svc.hashRepo.FindByFieldAndBlindIndex(db, "document", blindIdx)
+	switch {
+	case findErr == nil && existing != nil && existing.UserID != params.UserID:
+		return fail(CodeDuplicateIdentity, checked.Type)
+	case findErr == nil && existing != nil:
+		// The same user verifying again, e.g. after the ID was renewed.
+	default:
+		docHash = &models.IdentityHash{
 			UserID:     params.UserID,
-			FieldName:  "first_name_dob",
-			HashValue:  computeHMAC(combo, params.UserID+":"+cfg.HMACSecret),
+			FieldName:  "document",
+			HashValue:  computeHMAC(docKey, params.UserID+":"+cfg.HMACSecret),
 			BlindIndex: blindIdx,
 			HashAlgo:   "hmac-sha256",
-		})
+		}
 	}
 
-	// 6. Face match — create check and compare faces.
+	// 6. Face match: the live selfie against the ID photo.
 	fmAttempts, _ := svc.checkRepo.CountBySessionAndType(db, params.SessionID, models.EntityTypeFaceMatch)
 	fmCheck, err := svc.checkRepo.Create(db, &models.BiometricCheck{
 		SessionID:     params.SessionID,
@@ -168,56 +229,95 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 	if err != nil {
 		return nil, ErrInternalServer("create face match check: " + err.Error())
 	}
-
-	compareResult, fmErr := svc.face.CompareFaces(ctx, refBytes, params.DocBytes)
-	var similarity float64
-	var passed bool
-	var rawFMJSON []byte
-	if fmErr == nil && compareResult != nil {
-		similarity = compareResult.Similarity
-		passed = compareResult.Passed
-		rawFMJSON = compareResult.RawResponse
-	}
-	fmStatus := models.CheckStatusSucceeded
+	match, fmErr := svc.face.CompareFaces(ctx, refBytes, params.DocBytes)
 	if fmErr != nil {
-		fmStatus = models.CheckStatusFailed
+		_ = svc.checkRepo.UpdateStatus(db, fmCheck.CheckID, models.CheckStatusFailed)
+		return nil, ErrBadGateway("face match: " + fmErr.Error())
 	}
-	_ = svc.checkRepo.UpdateStatus(db, fmCheck.CheckID, fmStatus)
-
-	fmEntityJSON, _ := json.Marshal(models.FaceMatchEntityValue{
-		Confidence: similarity / 100.0,
-		Passed:     passed,
-	})
-	_ = svc.checkRepo.UpdateEntityValue(db, fmCheck.CheckID, fmEntityJSON, rawFMJSON, nil)
-
-	// 7. Update session decision.
-	decisionStatus := models.DecisionStatusVerified
-	if !passed {
-		decisionStatus = models.DecisionStatusFailed
+	fmEntityJSON, _ := json.Marshal(models.FaceMatchEntityValue{Confidence: match.Similarity / 100.0, Passed: match.Passed})
+	_ = svc.checkRepo.UpdateEntityValue(db, fmCheck.CheckID, fmEntityJSON, nil, nil)
+	if !match.Passed {
+		_ = svc.checkRepo.UpdateStatus(db, fmCheck.CheckID, models.CheckStatusFailed)
+		return fail(CodeFaceMismatch, checked.Type)
 	}
-	_ = svc.sessionRepo.UpdateStatus(db, params.SessionID, string(models.SessionStatusCompleted), string(decisionStatus))
+	_ = svc.checkRepo.UpdateStatus(db, fmCheck.CheckID, models.CheckStatusSucceeded)
 
-	// 8. Audit log (best-effort).
-	details, _ := json.Marshal(map[string]any{
-		"faceMatchPassed": passed,
-		"similarity":      similarity,
-		"decisionStatus":  string(decisionStatus),
+	// 7. One face, one account.
+	collectionID := cfg.CollectionID()
+	search, searchErr := svc.face.SearchFacesByImage(ctx, refBytes, collectionID)
+	if searchErr == nil && search != nil && search.Found {
+		if search.MatchedUserID != params.UserID {
+			return fail(CodeDuplicateIdentity, checked.Type)
+		}
+		// The same user verifying again: replace the old template.
+		_ = svc.face.DeleteFace(ctx, collectionID, search.FaceID)
+	}
+
+	// 8. Passed: the user, their claims, the ID's hash and the session, all or nothing.
+	state, city := locationClaims(docData, checked.Type)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := svc.markVerified(tx, verifiedUser{
+			UserID: params.UserID, At: now, Expires: checked.Expiry,
+			State: state, City: city, DocHash: docHash,
+		}); err != nil {
+			return err
+		}
+		return svc.sessionRepo.Finish(tx, params.SessionID, string(models.DecisionStatusVerified), checked.Type, "")
 	})
-	_ = svc.auditRepo.Create(db, &models.AuditLog{
-		UserID:    params.UserID,
-		Action:    "document_verified",
-		SessionID: params.SessionID,
-		Details:   details,
+	if err != nil {
+		return nil, ErrInternalServer("save verification: " + err.Error())
+	}
+
+	// 9. Enroll the face for future duplicate checks, under the consent that allows it.
+	if faceID, err := svc.face.IndexFace(ctx, refBytes, collectionID, params.UserID); err == nil && faceID != "" && session.ConsentID != "" {
+		_ = svc.consentRepo.SetFaceID(db, session.ConsentID, faceID)
+	}
+
+	// 10. The decision is made: delete the images now. The text read from the ID stays only
+	// for the optional "save my details" step, and the hourly purge removes it within 24 hours.
+	_ = svc.checkRepo.PurgeSession(db, params.SessionID, true)
+	svc.audit(db, params, "document_verified", map[string]any{
+		"documentType": checked.Type, "similarity": match.Similarity, "stateClaim": state != "",
 	})
 
 	return &UploadDocumentResult{
 		SessionID:      params.SessionID,
-		DecisionStatus: string(decisionStatus),
-		Document:       docData,
-		FaceMatch: FaceMatchSummary{
-			Similarity: similarity,
-			Passed:     passed,
-			Threshold:  similarity,
-		},
+		DecisionStatus: string(models.DecisionStatusVerified),
+		DocumentType:   checked.Type,
+		ExpiresOn:      checked.Expiry.Format("2006-01-02"),
+		StateClaim:     state,
+		CityClaim:      city,
+		FaceMatch:      FaceMatchSummary{Similarity: match.Similarity, Passed: true, Threshold: match.Threshold},
 	}, nil
+}
+
+// saveVerified is the default markVerified.
+func (svc *documentService) saveVerified(tx *gorm.DB, v verifiedUser) error {
+	if err := repositories.MarkVerified(tx, v.UserID, v.At, v.Expires); err != nil {
+		return err
+	}
+	for claimType, value := range map[string]string{"state": v.State, "city": v.City} {
+		if value == "" {
+			continue
+		}
+		if err := repositories.SetVerifiedClaim(tx, v.UserID, claimType, value, v.Expires); err != nil {
+			return err
+		}
+	}
+	if v.DocHash != nil {
+		return svc.hashRepo.Create(tx, v.DocHash)
+	}
+	return nil
+}
+
+func (svc *documentService) audit(db *gorm.DB, params *UploadDocumentParams, action string, details map[string]any) {
+	raw, _ := json.Marshal(details)
+	_ = svc.auditRepo.Create(db, &models.AuditLog{
+		UserID: params.UserID, Action: action, SessionID: params.SessionID, Details: raw,
+	})
+}
+
+// normalizeDocNumber removes spaces and dashes, which IDs print inconsistently.
+func normalizeDocNumber(s string) string {
+	return strings.ToUpper(strings.NewReplacer(" ", "", "-", "").Replace(strings.TrimSpace(s)))
 }

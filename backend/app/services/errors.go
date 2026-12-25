@@ -45,4 +45,9 @@ var (
 	ErrBadGateway = func(desc string) ServiceErrorInterface {
 		return newServiceError("bad_gateway", desc, http.StatusBadGateway)
 	}
+
+	// ErrCoded carries a code the app shows a specific screen for (see id_rules.go).
+	ErrCoded = func(code, desc string, httpStatus int) ServiceErrorInterface {
+		return newServiceError(code, desc, httpStatus)
+	}
 )

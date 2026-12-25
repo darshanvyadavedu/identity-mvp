@@ -240,3 +240,43 @@ ALTER TABLE ONLY public.profession_evidence
 ALTER TABLE ONLY public.profession_evidence
     ADD CONSTRAINT profession_evidence_user_id_fkey
     FOREIGN KEY (user_id) REFERENCES public.users(user_id) ON DELETE CASCADE;
+
+-- ── ID verification gate (mirrors officials-infra db/migrations/0008_id_verification.sql) ──
+-- The deployed service uses the shared Supabase schema; officials-infra migrations are the
+-- source of truth. This copy keeps a local database in step for development.
+
+ALTER TABLE public.users
+    ADD COLUMN IF NOT EXISTS id_verified_at             timestamptz,
+    ADD COLUMN IF NOT EXISTS id_verification_expires_at timestamptz;
+
+CREATE TABLE IF NOT EXISTS public.biometric_consents (
+    consent_id        uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id           uuid         NOT NULL REFERENCES public.users(user_id) ON DELETE CASCADE,
+    policy_version    varchar(20)  NOT NULL CHECK (policy_version <> ''),
+    consent_text_hash varchar(64)  NOT NULL,
+    client_ip         varchar(45),
+    provider_face_id  varchar(255),
+    consented_at      timestamptz  NOT NULL DEFAULT now(),
+    revoked_at        timestamptz
+);
+CREATE INDEX IF NOT EXISTS idx_bconsents_user_id ON public.biometric_consents(user_id);
+
+ALTER TABLE public.verification_sessions
+    ADD COLUMN IF NOT EXISTS document_type  varchar(30),
+    ADD COLUMN IF NOT EXISTS failure_reason varchar(50),
+    ADD COLUMN IF NOT EXISTS consent_id     uuid REFERENCES public.biometric_consents(consent_id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_vsessions_user_created ON public.verification_sessions(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS public.user_claims (
+    claim_id    uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id     uuid         NOT NULL REFERENCES public.users(user_id) ON DELETE CASCADE,
+    claim_type  varchar(50)  NOT NULL,
+    claim_value varchar(200) NOT NULL,
+    status      varchar(20)  NOT NULL DEFAULT 'pending',
+    expires_at  timestamptz,
+    created_at  timestamptz  NOT NULL DEFAULT now(),
+    updated_at  timestamptz  NOT NULL DEFAULT now(),
+    UNIQUE (user_id, claim_type, claim_value)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_claims_one_city
+    ON public.user_claims (user_id) WHERE claim_type = 'city' AND status = 'verified';

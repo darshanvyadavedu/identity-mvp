@@ -99,11 +99,12 @@ func (c *faceClient) compareFaces(ctx context.Context, refBytes, docBytes []byte
 	}
 	raw, _ := json.Marshal(out)
 	if len(out.FaceMatches) == 0 {
-		return &provider.CompareFacesResult{RawResponse: raw}, nil
+		return &provider.CompareFacesResult{Threshold: float64(compareFaceThreshold), RawResponse: raw}, nil
 	}
 	similarity := float64(aws.ToFloat32(out.FaceMatches[0].Similarity))
 	return &provider.CompareFacesResult{
 		Similarity:  similarity,
+		Threshold:   float64(compareFaceThreshold),
 		Passed:      similarity >= float64(compareFaceThreshold),
 		RawResponse: raw,
 	}, nil

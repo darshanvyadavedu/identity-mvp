@@ -5,23 +5,54 @@ A Go backend for biometric identity verification. Users complete a liveness chec
 ## How It Works
 
 ```
-1. Create liveness session  →  provider returns a session token
+1. Create liveness session  →  needs the user's biometric consent; provider returns a session token
 2. Client completes liveness check (selfie capture handled by provider SDK)
-3. Poll for liveness result  →  reference image stored on success
-4. Upload ID document        →  OCR extracts identity fields
-5. Face match                →  liveness selfie vs document face
-6. Store consent + verified data (encrypted)
+3. Poll for liveness result  →  face image kept only if live, only until the decision
+4. Upload ID document        →  OCR, ID rules (type, expiry, 18+), duplicate checks, face match
+5. Verified                  →  users.id_verified + state/city claims; images deleted at once
+6. Optional: store chosen details, encrypted (never the address or document number)
 ```
+
+A user must be verified to like posts (social-api checks `users.id_verified` and its expiry).
+
+### Rules
+
+- Accepted IDs: US driver's license, US state ID, passport (any country). 18 or older. Not expired.
+- One ID and one face per account (blind index of type + issuer + number; face search).
+- At most 3 sessions per user per 24 hours.
+- Biometric consent (`app/services/consent/<version>.txt`, current `2026-12`) is stored in
+  `biometric_consents` before any capture. `DELETE /api/sessions/consent` withdraws it and deletes
+  the face template.
+- Retention: face images, raw provider answers and ID text are deleted at the decision and never
+  kept past 24 hours (`public.purge_identity_data()`, hourly via pg_cron, officials-infra 0008).
+
+### Error codes
+
+Errors are `{"success": false, "error": {"code": "...", "description": "..."}}`. Codes the app acts on:
+
+| Code | Status | When |
+|------|--------|------|
+| `BIOMETRIC_CONSENT_REQUIRED` | 400 | `POST /api/sessions` without `{"biometricConsent":{"accepted":true,"policyVersion":"2026-12"}}` |
+| `ALREADY_VERIFIED` | 409 | the user is verified and it hasn't expired |
+| `TOO_MANY_ATTEMPTS` | 429 | a 4th session within 24 hours |
+| `LIVENESS_REQUIRED` | 400 | a document before a passed liveness check |
+| `DOC_UNSUPPORTED` | 422 | not one of the accepted IDs |
+| `DOC_UNREADABLE` | 422 | type, number, birth date or expiry couldn't be read |
+| `DOC_EXPIRED` | 422 | the ID has expired |
+| `UNDER_18` | 422 | younger than 18 |
+| `FACE_MISMATCH` | 422 | the selfie doesn't match the ID photo |
+| `DUPLICATE_IDENTITY` | 409 | the ID or face already verified another account |
+| `DETAILS_EXPIRED` | 410 | storing details after the 24-hour window |
 
 ## API Endpoints
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/sessions` | Create a liveness session |
+| `POST` | `/api/sessions` | Create a liveness session (body: biometric consent) |
+| `DELETE` | `/api/sessions/consent` | Withdraw biometric consent and delete the face template |
 | `GET` | `/api/sessions/:sessionId/result` | Poll liveness result |
-| `GET` | `/api/sessions/:sessionId/liveness-image` | Fetch reference face image (JPEG) |
-| `POST` | `/api/documents` | Upload ID document (triggers OCR + face match) |
-| `POST` | `/api/sessions/:sessionId/consent` | Store consent and verified identity data |
+| `POST` | `/api/documents` | Upload ID document (OCR, ID rules, face match, decision) |
+| `POST` | `/api/sessions/:sessionId/consent` | Optionally store chosen details, encrypted |
 
 ## Providers
 

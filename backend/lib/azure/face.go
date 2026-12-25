@@ -172,7 +172,7 @@ func (c *faceClient) compareFaces(ctx context.Context, refBytes, docBytes []byte
 	docFaceID, err2 := c.detectFace(ctx, docBytes)
 	log.Printf("[azure] face compare: selfieID=%q err=%v  docFaceID=%q err=%v", selfieID, err1, docFaceID, err2)
 	if err1 != nil || err2 != nil {
-		return &provider.CompareFacesResult{}, nil
+		return &provider.CompareFacesResult{Threshold: azureFaceThreshold * 100}, nil
 	}
 	body, _ := json.Marshal(map[string]string{"faceId1": selfieID, "faceId2": docFaceID})
 	resp, err := c.do(ctx, http.MethodPost, "/face/"+faceV10APIVersion+"/verify", "application/json", body)
@@ -186,6 +186,7 @@ func (c *faceClient) compareFaces(ctx context.Context, refBytes, docBytes []byte
 	similarity := out.Confidence * 100
 	return &provider.CompareFacesResult{
 		Similarity: similarity,
+		Threshold:  azureFaceThreshold * 100,
 		Passed:     out.Confidence >= azureFaceThreshold,
 	}, nil
 }

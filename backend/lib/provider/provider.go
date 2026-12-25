@@ -63,6 +63,7 @@ type LivenessResult struct {
 
 type CompareFacesResult struct {
 	Similarity  float64
+	Threshold   float64 // the similarity (0–100) needed to pass
 	Passed      bool
 	RawResponse []byte
 }
@@ -83,4 +84,10 @@ type DocumentData struct {
 	IssuingCountry string `json:"issuingCountry,omitempty"`
 	Address        string `json:"address,omitempty"`
 	DocumentType   string `json:"documentType,omitempty"`
+	// Issuing state or region, e.g. "CA". From the document, not the address.
+	Region string `json:"region,omitempty"`
+	// Address parts, when the provider separates them. The full Address is never stored.
+	City       string `json:"city,omitempty"`
+	State      string `json:"state,omitempty"`
+	PostalCode string `json:"postalCode,omitempty"`
 }

@@ -35,11 +35,23 @@ func (e *sessionEndpoint) createSession(req *web.Request) web.Response {
 		return web.ErrBadRequest("X-User-ID header is required")
 	}
 
+	var body struct {
+		BiometricConsent struct {
+			Accepted      bool   `json:"accepted"`
+			PolicyVersion string `json:"policyVersion"`
+		} `json:"biometricConsent"`
+	}
+	// An empty body is the same as no consent: the service answers with the code for it.
+	_ = req.DecodeBody(&body)
+
 	result, svcErr := e.svc.CreateSession(req.Context(), db.Get(), &services.CreateSessionParams{
-		UserID: userID,
+		UserID:          userID,
+		ConsentAccepted: body.BiometricConsent.Accepted,
+		PolicyVersion:   body.BiometricConsent.PolicyVersion,
+		ClientIP:        req.Header("X-Client-IP"),
 	})
 	if svcErr != nil {
-		return web.ErrWithStatus(svcErr.Description(), svcErr.HttpStatus())
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
 	}
 
 	resp := map[string]string{
@@ -53,4 +65,24 @@ func (e *sessionEndpoint) createSession(req *web.Request) web.Response {
 	}
 
 	return web.NewResponse(resp, true, http.StatusCreated, web.API_V1)
+}
+
+// RevokeConsentEndpoint returns a handler for DELETE /api/sessions/consent.
+func RevokeConsentEndpoint(opts ...SessionEndpointOption) func(*web.Request) web.Response {
+	e := &sessionEndpoint{svc: services.NewSessionService()}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e.revokeConsent
+}
+
+func (e *sessionEndpoint) revokeConsent(req *web.Request) web.Response {
+	userID := req.Header("X-User-ID")
+	if userID == "" {
+		return web.ErrBadRequest("X-User-ID header is required")
+	}
+	if svcErr := e.svc.RevokeConsent(req.Context(), db.Get(), userID); svcErr != nil {
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
+	}
+	return web.NewResponse(map[string]any{"revoked": true}, true, http.StatusOK, web.API_V1)
 }
