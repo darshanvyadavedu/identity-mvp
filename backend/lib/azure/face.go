@@ -17,13 +17,13 @@ import (
 const (
 	faceAPIVersion     = "v1.2"
 	faceV10APIVersion  = "v1.0"
-	azureFaceThreshold = float64(0.70)
 	azureSearchMinConf = float64(0.90)
 )
 
 type faceClient struct {
-	endpoint string
-	key      string
+	threshold float64
+	endpoint  string
+	key       string
 }
 
 // ── Liveness ──────────────────────────────────────────────────────────────────
@@ -172,7 +172,7 @@ func (c *faceClient) compareFaces(ctx context.Context, refBytes, docBytes []byte
 	docFaceID, err2 := c.detectFace(ctx, docBytes)
 	log.Printf("[azure] face compare: selfieID=%q err=%v  docFaceID=%q err=%v", selfieID, err1, docFaceID, err2)
 	if err1 != nil || err2 != nil {
-		return &provider.CompareFacesResult{}, nil
+		return &provider.CompareFacesResult{Threshold: c.threshold * 100}, nil
 	}
 	body, _ := json.Marshal(map[string]string{"faceId1": selfieID, "faceId2": docFaceID})
 	resp, err := c.do(ctx, http.MethodPost, "/face/"+faceV10APIVersion+"/verify", "application/json", body)
@@ -186,7 +186,8 @@ func (c *faceClient) compareFaces(ctx context.Context, refBytes, docBytes []byte
 	similarity := out.Confidence * 100
 	return &provider.CompareFacesResult{
 		Similarity: similarity,
-		Passed:     out.Confidence >= azureFaceThreshold,
+		Threshold:  c.threshold * 100,
+		Passed:     out.Confidence >= c.threshold,
 	}, nil
 }
 
@@ -251,6 +252,27 @@ func (c *faceClient) deleteFace(ctx context.Context, faceListID, persistedFaceID
 	return err
 }
 
+func (c *faceClient) listFaces(ctx context.Context, faceListID string) ([]provider.StoredFace, error) {
+	resp, err := c.do(ctx, http.MethodGet, "/face/"+faceV10APIVersion+"/facelists/"+faceListID, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		PersistedFaces []struct {
+			PersistedFaceID string `json:"persistedFaceId"`
+			UserData        string `json:"userData"`
+		} `json:"persistedFaces"`
+	}
+	if err := json.Unmarshal(resp, &out); err != nil {
+		return nil, err
+	}
+	faces := make([]provider.StoredFace, 0, len(out.PersistedFaces))
+	for _, f := range out.PersistedFaces {
+		faces = append(faces, provider.StoredFace{FaceID: f.PersistedFaceID, UserID: f.UserData})
+	}
+	return faces, nil
+}
+
 // ── HTTP helper ───────────────────────────────────────────────────────────────
 
 func (c *faceClient) do(ctx context.Context, method, path, contentType string, body []byte) ([]byte, error) {
@@ -267,7 +289,7 @@ func (c *faceClient) do(ctx context.Context, method, path, contentType string, b
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

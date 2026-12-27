@@ -28,6 +28,12 @@ func (r *auditRepo) Create(db *gorm.DB, entry *models.AuditLog) error {
 		Details:   entry.Details,
 	}
 	// Best-effort — ignore error; audit failure should not fail the request.
+	// An entry about no session (consent withdrawn, details deleted) leaves the column
+	// empty: "" is not a uuid, and the insert would fail.
+	if row.SessionID == "" {
+		db.Omit("session_id").Create(row)
+		return nil
+	}
 	db.Create(row)
 	return nil
 }

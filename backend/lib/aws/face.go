@@ -99,11 +99,12 @@ func (c *faceClient) compareFaces(ctx context.Context, refBytes, docBytes []byte
 	}
 	raw, _ := json.Marshal(out)
 	if len(out.FaceMatches) == 0 {
-		return &provider.CompareFacesResult{RawResponse: raw}, nil
+		return &provider.CompareFacesResult{Threshold: float64(compareFaceThreshold), RawResponse: raw}, nil
 	}
 	similarity := float64(aws.ToFloat32(out.FaceMatches[0].Similarity))
 	return &provider.CompareFacesResult{
 		Similarity:  similarity,
+		Threshold:   float64(compareFaceThreshold),
 		Passed:      similarity >= float64(compareFaceThreshold),
 		RawResponse: raw,
 	}, nil
@@ -136,6 +137,25 @@ func (c *faceClient) deleteFace(ctx context.Context, collectionID, faceID string
 		FaceIds:      []string{faceID},
 	})
 	return err
+}
+
+func (c *faceClient) listFaces(ctx context.Context, collectionID string) ([]provider.StoredFace, error) {
+	var faces []provider.StoredFace
+	pages := rekognition.NewListFacesPaginator(c.client, &rekognition.ListFacesInput{
+		CollectionId: aws.String(collectionID),
+	})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range page.Faces {
+			faces = append(faces, provider.StoredFace{
+				FaceID: aws.ToString(f.FaceId), UserID: aws.ToString(f.ExternalImageId),
+			})
+		}
+	}
+	return faces, nil
 }
 
 func (c *faceClient) indexFace(ctx context.Context, imgBytes []byte, collectionID, userID string) (string, error) {

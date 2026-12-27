@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	appmiddlewares "user-authentication/app/middlewares"
 	"user-authentication/app/endpoints"
+	appmiddlewares "user-authentication/app/middlewares"
 	"user-authentication/config"
 	"user-authentication/lib/web"
 	"user-authentication/lib/web/middlewares"
@@ -23,9 +23,10 @@ func Init(router *httprouter.Router) {
 	router.GET("/", func(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		fmt.Fprintf(w, "Identity Verification API (provider: %s)\n\n"+
-			"  POST /api/sessions                                        — create liveness session\n"+
+			"  POST /api/sessions                                        — create liveness session (needs biometric consent)\n"+
+			"  DELETE /api/sessions/consent                              — withdraw biometric consent, delete face template\n"+
+			"  DELETE /api/sessions/details                              — delete the saved details from the ID\n"+
 			"  GET  /api/sessions/:sessionId/result                      — fetch liveness result\n"+
-			"  GET  /api/sessions/:sessionId/liveness-image              — raw face capture (JPEG)\n"+
 			"  POST /api/documents                                       — upload ID document\n"+
 			"  POST /api/sessions/:sessionId/consent                     — store consent & verified data\n\n"+
 			"  Profession verification:\n"+
@@ -43,11 +44,14 @@ func Init(router *httprouter.Router) {
 	router.POST("/api/sessions",
 		web.Serve(commonMiddlewares, endpoints.CreateSessionEndpoint()))
 
+	router.DELETE("/api/sessions/consent",
+		web.Serve(commonMiddlewares, endpoints.RevokeConsentEndpoint()))
+
+	router.DELETE("/api/sessions/details",
+		web.Serve(commonMiddlewares, endpoints.DeleteSavedDetailsEndpoint()))
+
 	router.GET("/api/sessions/:sessionId/result",
 		web.Serve(commonMiddlewares, endpoints.GetLivenessResultEndpoint()))
-
-	router.GET("/api/sessions/:sessionId/liveness-image",
-		web.Serve(commonMiddlewares, endpoints.GetLivenessImageEndpoint()))
 
 	router.POST("/api/documents",
 		web.Serve(commonMiddlewares, endpoints.UploadDocumentEndpoint()))

@@ -61,7 +61,7 @@ func (e *professionEndpoint) startVerification(req *web.Request) web.Response {
 		ConsentStoreData: body.ConsentStoreData,
 	})
 	if svcErr != nil {
-		return web.ErrWithStatus(svcErr.Description(), svcErr.HttpStatus())
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
 	}
 
 	return web.NewResponse(result, true, http.StatusCreated, web.API_V1)
@@ -99,7 +99,7 @@ func (e *professionEndpoint) submitWorkEmail(req *web.Request) web.Response {
 		WorkEmail:      strings.TrimSpace(body.WorkEmail),
 	})
 	if svcErr != nil {
-		return web.ErrWithStatus(svcErr.Description(), svcErr.HttpStatus())
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
 	}
 
 	return web.NewResponse(result, true, http.StatusOK, web.API_V1)
@@ -139,7 +139,7 @@ func (e *professionEndpoint) confirmEmail(req *web.Request) web.Response {
 		OTP:            strings.TrimSpace(body.OTP),
 	})
 	if svcErr != nil {
-		return web.ErrWithStatus(svcErr.Description(), svcErr.HttpStatus())
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
 	}
 
 	return web.NewResponse(result, true, http.StatusOK, web.API_V1)
@@ -189,7 +189,7 @@ func (e *professionEndpoint) submitDocument(req *web.Request) web.Response {
 		FileName:       header.Filename,
 	})
 	if svcErr != nil {
-		return web.ErrWithStatus(svcErr.Description(), svcErr.HttpStatus())
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
 	}
 
 	return web.NewResponse(result, true, http.StatusOK, web.API_V1)
@@ -229,7 +229,7 @@ func (e *professionEndpoint) submitPortfolio(req *web.Request) web.Response {
 		Platform:       strings.TrimSpace(body.Platform),
 	})
 	if svcErr != nil {
-		return web.ErrWithStatus(svcErr.Description(), svcErr.HttpStatus())
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
 	}
 
 	return web.NewResponse(result, true, http.StatusOK, web.API_V1)
@@ -256,7 +256,7 @@ func (e *professionEndpoint) getStatus(req *web.Request) web.Response {
 		UserID:         userID,
 	})
 	if svcErr != nil {
-		return web.ErrWithStatus(svcErr.Description(), svcErr.HttpStatus())
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
 	}
 
 	return web.NewResponse(result, true, http.StatusOK, web.API_V1)
@@ -283,7 +283,7 @@ func (e *professionEndpoint) linkedInAuthURL(req *web.Request) web.Response {
 		UserID:         userID,
 	})
 	if svcErr != nil {
-		return web.ErrWithStatus(svcErr.Description(), svcErr.HttpStatus())
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
 	}
 
 	return web.NewResponse(result, true, http.StatusOK, web.API_V1)
@@ -323,7 +323,7 @@ func (e *professionEndpoint) linkedInCallback(req *web.Request) web.Response {
 		State:          body.State,
 	})
 	if svcErr != nil {
-		return web.ErrWithStatus(svcErr.Description(), svcErr.HttpStatus())
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
 	}
 
 	return web.NewResponse(result, true, http.StatusOK, web.API_V1)

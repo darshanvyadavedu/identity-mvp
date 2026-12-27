@@ -3,18 +3,28 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"time"
 
 	"user-authentication/app/models"
 	"user-authentication/app/repositories"
+	dbmodels "user-authentication/app/repositories/db_models"
 	"user-authentication/config"
 	"user-authentication/lib/provider"
 
 	"gorm.io/gorm"
 )
 
+// MaxAttemptsPerDay is the default daily limit; config AttemptsPerDay overrides it.
+const MaxAttemptsPerDay = config.DefaultAttemptsPerDay
+
 // CreateSessionParams holds the input for CreateSession.
 type CreateSessionParams struct {
 	UserID string
+	// The biometric consent the user just gave. Nothing is captured without it.
+	ConsentAccepted bool
+	PolicyVersion   string
+	ClientIP        string
 }
 
 // CreateSessionResult holds the output for CreateSession.
@@ -29,13 +39,19 @@ type CreateSessionResult struct {
 // SessionServiceInterface defines the contract for session operations.
 type SessionServiceInterface interface {
 	CreateSession(ctx context.Context, db *gorm.DB, params *CreateSessionParams) (*CreateSessionResult, ServiceErrorInterface)
+	// RevokeConsent withdraws the user's biometric consent and deletes their face template.
+	// Their verified status stays until the ID expires; it holds no biometric data.
+	RevokeConsent(ctx context.Context, db *gorm.DB, userID string) ServiceErrorInterface
 }
 
 type sessionService struct {
 	sessionRepo repositories.VerificationSessionRepoInterface
 	checkRepo   repositories.BiometricCheckRepoInterface
 	auditRepo   repositories.AuditRepoInterface
+	consentRepo repositories.BiometricConsentRepoInterface
 	face        provider.FaceProvider
+	isVerified  func(db *gorm.DB, userID string, now time.Time) (bool, error)
+	now         func() time.Time
 }
 
 // SessionServiceOption configures a sessionService.
@@ -47,7 +63,10 @@ func NewSessionService(opts ...SessionServiceOption) SessionServiceInterface {
 		sessionRepo: repositories.NewVerificationSessionRepo(),
 		checkRepo:   repositories.NewBiometricCheckRepo(),
 		auditRepo:   repositories.NewAuditRepo(),
+		consentRepo: repositories.NewBiometricConsentRepo(),
 		face:        ActiveFace(),
+		isVerified:  repositories.IsVerified,
+		now:         time.Now,
 	}
 	for _, opt := range opts {
 		opt(svc)
@@ -67,43 +86,105 @@ func ConfigureSessionAuditRepo(r repositories.AuditRepoInterface) SessionService
 	return func(s *sessionService) { s.auditRepo = r }
 }
 
+func ConfigureSessionConsentRepo(r repositories.BiometricConsentRepoInterface) SessionServiceOption {
+	return func(s *sessionService) { s.consentRepo = r }
+}
+
+func ConfigureSessionFace(f provider.FaceProvider) SessionServiceOption {
+	return func(s *sessionService) { s.face = f }
+}
+
+// ConfigureSessionVerifiedCheck replaces the "already verified?" lookup (for testing).
+func ConfigureSessionVerifiedCheck(f func(db *gorm.DB, userID string, now time.Time) (bool, error)) SessionServiceOption {
+	return func(s *sessionService) { s.isVerified = f }
+}
+
+func ConfigureSessionClock(now func() time.Time) SessionServiceOption {
+	return func(s *sessionService) { s.now = now }
+}
+
 func (svc *sessionService) CreateSession(ctx context.Context, db *gorm.DB, params *CreateSessionParams) (*CreateSessionResult, ServiceErrorInterface) {
 	provider := string(config.Get().Provider)
+	now := svc.now()
 
-	// 1. Create provider liveness session.
+	// 1. Written consent first: no face or ID is captured without it.
+	text, known := ConsentText(params.PolicyVersion)
+	if !params.ConsentAccepted || !known || params.PolicyVersion != CurrentPolicyVersion {
+		return nil, ErrCoded(CodeConsentRequired,
+			"Please read and accept the biometric consent (version "+CurrentPolicyVersion+") to continue.",
+			http.StatusBadRequest)
+	}
+
+	// 2. Nothing to do for a user who is already verified.
+	verified, err := svc.isVerified(db, params.UserID, now)
+	if err != nil {
+		return nil, ErrInternalServer("check verification: " + err.Error())
+	}
+	if verified {
+		return nil, ErrCoded(CodeAlreadyVerified, "Your ID is already verified.", http.StatusConflict)
+	}
+
+	// 3. A few tries a day, so the checks can't be probed.
+	attempts, err := svc.sessionRepo.CountSince(db, params.UserID, now.Add(-24*time.Hour))
+	if err != nil {
+		return nil, ErrInternalServer("count attempts: " + err.Error())
+	}
+	if limit := config.Get().AttemptsPerDay; limit > 0 && attempts >= int64(limit) {
+		return nil, ErrCoded(CodeTooManyAttempts,
+			"Too many verification attempts. Please try again in 24 hours.", http.StatusTooManyRequests)
+	}
+
+	// 4. Create provider liveness session.
 	providerSession, err := svc.face.CreateLivenessSession(ctx, params.UserID)
 	if err != nil {
 		return nil, ErrBadGateway("create liveness session: " + err.Error())
 	}
 
-	// 2. Persist verification session.
-	session, err := svc.sessionRepo.Create(db, &models.VerificationSession{
-		UserID:            params.UserID,
-		Provider:          provider,
-		ProviderSessionID: providerSession.ProviderSessionID,
-		Status:            models.SessionStatusPending,
-		DecisionStatus:    models.DecisionStatusPending,
+	// 5. Consent, session and liveness check are saved together.
+	var session *models.VerificationSession
+	err = db.Transaction(func(tx *gorm.DB) error {
+		consent := &dbmodels.BiometricConsent{
+			UserID:          params.UserID,
+			PolicyVersion:   params.PolicyVersion,
+			ConsentTextHash: consentTextHash(text),
+			ConsentedAt:     now,
+		}
+		if params.ClientIP != "" {
+			consent.ClientIP = &params.ClientIP
+		}
+		if err := svc.consentRepo.Create(tx, consent); err != nil {
+			return err
+		}
+		var err error
+		session, err = svc.sessionRepo.Create(tx, &models.VerificationSession{
+			UserID:            params.UserID,
+			Provider:          provider,
+			ProviderSessionID: providerSession.ProviderSessionID,
+			Status:            models.SessionStatusPending,
+			DecisionStatus:    models.DecisionStatusPending,
+			ConsentID:         consent.ConsentID,
+		})
+		if err != nil {
+			return err
+		}
+		_, err = svc.checkRepo.Create(tx, &models.BiometricCheck{
+			SessionID:     session.SessionID,
+			UserID:        params.UserID,
+			EntityType:    models.EntityTypeLiveness,
+			Status:        models.CheckStatusPending,
+			AttemptNumber: int(attempts) + 1,
+		})
+		return err
 	})
 	if err != nil {
 		return nil, ErrInternalServer("save session: " + err.Error())
 	}
 
-	// 3. Create the liveness biometric check record.
-	_, err = svc.checkRepo.Create(db, &models.BiometricCheck{
-		SessionID:     session.SessionID,
-		UserID:        params.UserID,
-		EntityType:    models.EntityTypeLiveness,
-		Status:        models.CheckStatusPending,
-		AttemptNumber: 1,
-	})
-	if err != nil {
-		return nil, ErrInternalServer("save biometric check: " + err.Error())
-	}
-
-	// 4. Audit log (best-effort).
+	// 6. Audit log (best-effort, no personal data).
 	details, _ := json.Marshal(map[string]any{
-		"provider":          provider,
-		"providerSessionId": providerSession.ProviderSessionID,
+		"provider":      provider,
+		"policyVersion": params.PolicyVersion,
+		"attempt":       attempts + 1,
 	})
 	_ = svc.auditRepo.Create(db, &models.AuditLog{
 		UserID:    params.UserID,
@@ -119,4 +200,20 @@ func (svc *sessionService) CreateSession(ctx context.Context, db *gorm.DB, param
 		Provider:          provider,
 		UserID:            params.UserID,
 	}, nil
+}
+
+func (svc *sessionService) RevokeConsent(ctx context.Context, db *gorm.DB, userID string) ServiceErrorInterface {
+	faceIDs, err := svc.consentRepo.Revoke(db, userID, svc.now())
+	if err != nil {
+		return ErrInternalServer("revoke consent: " + err.Error())
+	}
+	collectionID := config.Get().CollectionID()
+	for _, id := range faceIDs {
+		if err := svc.face.DeleteFace(ctx, collectionID, id); err != nil {
+			return ErrBadGateway("delete face template: " + err.Error())
+		}
+	}
+	details, _ := json.Marshal(map[string]any{"faceTemplatesDeleted": len(faceIDs)})
+	_ = svc.auditRepo.Create(db, &models.AuditLog{UserID: userID, Action: "biometric_consent_revoked", Details: details})
+	return nil
 }

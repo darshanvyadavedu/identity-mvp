@@ -5,23 +5,59 @@ A Go backend for biometric identity verification. Users complete a liveness chec
 ## How It Works
 
 ```
-1. Create liveness session  →  provider returns a session token
+1. Create liveness session  →  needs the user's biometric consent; provider returns a session token
 2. Client completes liveness check (selfie capture handled by provider SDK)
-3. Poll for liveness result  →  reference image stored on success
-4. Upload ID document        →  OCR extracts identity fields
-5. Face match                →  liveness selfie vs document face
-6. Store consent + verified data (encrypted)
+3. Poll for liveness result  →  face image kept only if live, only until the decision
+4. Upload ID document        →  OCR, ID rules (type, expiry, 18+), duplicate checks, face match
+5. Verified                  →  users.id_verified + state/city claims; images deleted at once
+6. Optional: store chosen details, encrypted (never the address or document number)
 ```
+
+A user must be verified to like posts (social-api checks `users.id_verified` and its expiry).
+
+### Rules
+
+- Accepted IDs: US driver's license, US state ID, passport (any country). 18 or older. Not expired. A license with no country read counts as US only if it names a US state or ZIP code. `ALLOW_NON_US_LICENSES=on` accepts licenses from other countries, with no state or city claims, for testing outside the US; never turn it on in production. The app sends the ID the user chose (`documentType`); a photo of a different ID is refused with `DOC_WRONG_TYPE` and may be retaken within the 3-photo limit.
+- One ID and one face per account (blind index of type + issuer + number; face search).
+- At most 5 sessions per user per 24 hours (`VERIFICATION_ATTEMPTS_PER_DAY`; 0 means no limit).
+- The selfie must match the ID photo with a similarity of at least 0.55 (`FACE_MATCH_THRESHOLD`, between 0 and 1). A score up to 0.10 below the cutoff is a near miss: the user may take the ID photo again (`FACE_RETAKE`), within the 3-photo limit. Lower scores fail.
+- Up to 3 photos of the ID per session: an unreadable one returns `DOC_RETAKE` and keeps the selfie; the 3rd ends the session with `DOC_UNREADABLE`.
+- Face templates are deleted 3 years after the user's last sign-in or verification, and when the account no longer exists. This runs hourly only with `FACE_TEMPLATE_CLEANUP=on`: set it only where this database and the face list (`AZURE_FACE_LIST_ID`) belong to the same environment, because every template whose user this database doesn't have is deleted. Never share a face list between environments.
+- Selfie images, raw provider answers and the text read from the ID are deleted 24 hours after a session starts, and unfinished sessions are ended (`SESSION_EXPIRED`). This runs when the service starts and every hour.
+- Biometric consent (`app/services/consent/<version>.txt`, current `2026-12`) is stored in
+  `biometric_consents` before any capture. `DELETE /api/sessions/consent` withdraws it and deletes
+  the face template.
+- Retention: face images, raw provider answers and ID text are deleted at the decision and never
+  kept past 24 hours (`public.purge_identity_data()`, hourly via pg_cron, officials-infra 0008).
+
+### Error codes
+
+Errors are `{"success": false, "error": {"code": "...", "description": "..."}}`. Codes the app acts on:
+
+| Code | Status | When |
+|------|--------|------|
+| `BIOMETRIC_CONSENT_REQUIRED` | 400 | `POST /api/sessions` without `{"biometricConsent":{"accepted":true,"policyVersion":"2026-12"}}` |
+| `ALREADY_VERIFIED` | 409 | the user is verified and it hasn't expired |
+| `TOO_MANY_ATTEMPTS` | 429 | more sessions in 24 hours than `VERIFICATION_ATTEMPTS_PER_DAY` |
+| `LIVENESS_REQUIRED` | 400 | a document before a passed liveness check |
+| `DOC_UNSUPPORTED` | 422 | not one of the accepted IDs |
+| `DOC_RETAKE` | 422 | the photo couldn't be read; take another in the same session |
+| `DOC_UNREADABLE` | 422 | the last allowed photo couldn't be read; the session ends |
+| `DOC_EXPIRED` | 422 | the ID has expired |
+| `UNDER_18` | 422 | younger than 18 |
+| `FACE_MISMATCH` | 422 | the selfie doesn't match the ID photo |
+| `DUPLICATE_IDENTITY` | 409 | the ID or face already verified another account |
+| `DETAILS_EXPIRED` | 410 | storing details after the 24-hour window |
 
 ## API Endpoints
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/sessions` | Create a liveness session |
+| `POST` | `/api/sessions` | Create a liveness session (body: biometric consent) |
+| `DELETE` | `/api/sessions/consent` | Withdraw biometric consent and delete the face template |
 | `GET` | `/api/sessions/:sessionId/result` | Poll liveness result |
-| `GET` | `/api/sessions/:sessionId/liveness-image` | Fetch reference face image (JPEG) |
-| `POST` | `/api/documents` | Upload ID document (triggers OCR + face match) |
-| `POST` | `/api/sessions/:sessionId/consent` | Store consent and verified identity data |
+| `POST` | `/api/documents` | Upload ID document (OCR, ID rules, face match, decision) |
+| `POST` | `/api/sessions/:sessionId/consent` | Optionally store chosen details, encrypted |
 
 ## Providers
 
@@ -122,4 +158,4 @@ backend/
 - Identity fields (name, DOB) are never stored in plaintext — only HMAC-SHA256 blind indexes for dedup
 - Verified data is encrypted at rest with AES-256-GCM (`ENCRYPTION_KEY`)
 - Reference images are stored as base64 data URLs in the `biometric_checks` table
-- Face comparison thresholds: AWS 80% similarity / Azure 70% confidence
+- Face comparison thresholds: AWS 80% similarity / Azure `FACE_MATCH_THRESHOLD` confidence (default 0.55)

@@ -29,15 +29,6 @@ func GetLivenessResultEndpoint(opts ...LivenessEndpointOption) func(*web.Request
 	return e.getLivenessResult
 }
 
-// GetLivenessImageEndpoint returns a handler for GET /api/sessions/:sessionId/liveness-image.
-func GetLivenessImageEndpoint(opts ...LivenessEndpointOption) func(*web.Request) web.Response {
-	e := &livenessEndpoint{svc: services.NewLivenessService()}
-	for _, opt := range opts {
-		opt(e)
-	}
-	return e.getLivenessImage
-}
-
 func (e *livenessEndpoint) getLivenessResult(req *web.Request) web.Response {
 	userID := req.Header("X-User-ID")
 	if userID == "" {
@@ -51,7 +42,7 @@ func (e *livenessEndpoint) getLivenessResult(req *web.Request) web.Response {
 		UserID:    userID,
 	})
 	if svcErr != nil {
-		return web.ErrWithStatus(svcErr.Description(), svcErr.HttpStatus())
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
 	}
 
 	// Session still in progress — return status without confidence/image.
@@ -67,25 +58,5 @@ func (e *livenessEndpoint) getLivenessResult(req *web.Request) web.Response {
 		"passed":             result.Passed,
 		"livenessStatus":     result.LivenessStatus,
 		"livenessConfidence": result.LivenessConfidence,
-		"referenceImage":     result.ReferenceImage,
 	}, true, http.StatusOK, web.API_V1)
-}
-
-func (e *livenessEndpoint) getLivenessImage(req *web.Request) web.Response {
-	userID := req.Header("X-User-ID")
-	if userID == "" {
-		return web.ErrBadRequest("X-User-ID header is required")
-	}
-
-	sessionID := req.Param("sessionId")
-
-	imgBytes, svcErr := e.svc.GetLivenessImage(req.Context(), db.Get(), &services.GetLivenessImageParams{
-		SessionID: sessionID,
-		UserID:    userID,
-	})
-	if svcErr != nil {
-		return web.ErrWithStatus(svcErr.Description(), svcErr.HttpStatus())
-	}
-
-	return web.NewRawResponse(imgBytes, "image/jpeg", http.StatusOK)
 }

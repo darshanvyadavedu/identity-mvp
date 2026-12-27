@@ -133,6 +133,11 @@ func ErrWithStatus(desc string, statusCode int) Response {
 	return errResponse("error", desc, statusCode)
 }
 
+// ErrWithCode is an error the client can act on by its code, e.g. "DOC_EXPIRED".
+func ErrWithCode(code, desc string, statusCode int) Response {
+	return errResponse(code, desc, statusCode)
+}
+
 // write serialises the response to the http.ResponseWriter.
 func (resp Response) write(w http.ResponseWriter) {
 	if resp.contentType != "" && resp.rawBody != nil {

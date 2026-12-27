@@ -25,6 +25,10 @@ type FaceProvider interface {
 	// DeleteFace removes a face from the collection/list.
 	DeleteFace(ctx context.Context, collectionID, faceID string) error
 
+	// ListFaces returns every face enrolled in the collection/list, with the user
+	// each was enrolled for.
+	ListFaces(ctx context.Context, collectionID string) ([]StoredFace, error)
+
 	// EnsureResources creates provider-specific resources (face collections,
 	// face lists, etc.) on first use. Implementations must be idempotent.
 	EnsureResources(ctx context.Context) error
@@ -63,6 +67,7 @@ type LivenessResult struct {
 
 type CompareFacesResult struct {
 	Similarity  float64
+	Threshold   float64 // the similarity (0–100) needed to pass
 	Passed      bool
 	RawResponse []byte
 }
@@ -83,4 +88,16 @@ type DocumentData struct {
 	IssuingCountry string `json:"issuingCountry,omitempty"`
 	Address        string `json:"address,omitempty"`
 	DocumentType   string `json:"documentType,omitempty"`
+	// Issuing state or region, e.g. "CA". From the document, not the address.
+	Region string `json:"region,omitempty"`
+	// Address parts, when the provider separates them. The full Address is never stored.
+	City       string `json:"city,omitempty"`
+	State      string `json:"state,omitempty"`
+	PostalCode string `json:"postalCode,omitempty"`
+}
+
+// StoredFace is a face template enrolled for duplicate checks.
+type StoredFace struct {
+	FaceID string
+	UserID string
 }

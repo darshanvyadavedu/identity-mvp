@@ -24,19 +24,11 @@ type GetLivenessResultOutput struct {
 	Passed             bool   // true only when verdict == "live"
 	LivenessStatus     string // raw provider status
 	LivenessConfidence float64
-	ReferenceImage     string
-}
-
-// GetLivenessImageParams holds the input for GetLivenessImage.
-type GetLivenessImageParams struct {
-	SessionID string
-	UserID    string
 }
 
 // LivenessServiceInterface defines the contract for liveness operations.
 type LivenessServiceInterface interface {
 	GetLivenessResult(ctx context.Context, db *gorm.DB, params *GetLivenessResultParams) (*GetLivenessResultOutput, ServiceErrorInterface)
-	GetLivenessImage(ctx context.Context, db *gorm.DB, params *GetLivenessImageParams) ([]byte, ServiceErrorInterface)
 }
 
 type livenessService struct {
@@ -124,16 +116,26 @@ func (svc *livenessService) GetLivenessResult(ctx context.Context, db *gorm.DB, 
 			Verdict:    verdict,
 			Confidence: confidence / 100.0,
 		})
-		refImg := result.ReferenceImage
-		err = svc.checkRepo.UpdateEntityValue(db, check.CheckID, entityJSON, result.RawResponse, &refImg)
+		// The face image is kept only to match it against the ID, and only if the check passed.
+		// The provider's raw answer is never stored.
+		var refImg *string
+		if verdict == "live" {
+			refImg = &result.ReferenceImage
+		}
+		err = svc.checkRepo.UpdateEntityValue(db, check.CheckID, entityJSON, nil, refImg)
 		if err != nil {
 			return nil, ErrInternalServer("save liveness result: " + err.Error())
 		}
 		_ = svc.checkRepo.UpdateStatus(db, check.CheckID, checkStatus)
 	}
 
-	// 6. Update verification session.
-	_ = svc.sessionRepo.UpdateStatus(db, params.SessionID, string(sessionStatus), string(decisionStatus))
+	// 6. Update verification session. A failed check ends it and deletes what was captured.
+	if verdict == "failed" {
+		_ = svc.sessionRepo.Finish(db, params.SessionID, string(decisionStatus), "", "LIVENESS_FAILED")
+		_ = svc.checkRepo.PurgeSession(db, params.SessionID, false)
+	} else {
+		_ = svc.sessionRepo.UpdateStatus(db, params.SessionID, string(sessionStatus), string(decisionStatus))
+	}
 
 	// 7. Audit log (best-effort).
 	auditDetails, _ := json.Marshal(map[string]any{
@@ -154,27 +156,5 @@ func (svc *livenessService) GetLivenessResult(ctx context.Context, db *gorm.DB, 
 		Passed:             verdict == "live",
 		LivenessStatus:     result.ProviderStatus,
 		LivenessConfidence: confidence,
-		ReferenceImage:     result.ReferenceImage,
 	}, nil
-}
-
-func (svc *livenessService) GetLivenessImage(ctx context.Context, db *gorm.DB, params *GetLivenessImageParams) ([]byte, ServiceErrorInterface) {
-	// 1. Verify session belongs to user.
-	_, err := svc.sessionRepo.GetBySessionAndUser(db, params.SessionID, params.UserID)
-	if err != nil {
-		return nil, ErrNotFound("session not found")
-	}
-
-	// 2. Load liveness check — reference image lives directly on the check.
-	check, err := svc.checkRepo.GetBySessionAndType(db, params.SessionID, models.EntityTypeLiveness)
-	if err != nil || check.ReferenceImage == "" {
-		return nil, ErrNotFound("liveness image not available")
-	}
-
-	// 3. Decode the data URL to raw bytes.
-	imgBytes, err := dataURLToBytes(check.ReferenceImage)
-	if err != nil {
-		return nil, ErrInternalServer("decode reference image: " + err.Error())
-	}
-	return imgBytes, nil
 }

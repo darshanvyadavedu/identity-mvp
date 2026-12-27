@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 
 	"user-authentication/app/models"
 	"user-authentication/app/repositories"
@@ -28,6 +29,9 @@ type StoreConsentResult struct {
 // ConsentServiceInterface defines the contract for consent operations.
 type ConsentServiceInterface interface {
 	StoreConsent(ctx context.Context, db *gorm.DB, params *StoreConsentParams) (*StoreConsentResult, ServiceErrorInterface)
+	// DeleteSavedDetails deletes the details from the ID the user chose to keep.
+	// Their verified status stays; it holds none of these details.
+	DeleteSavedDetails(db *gorm.DB, userID string) ServiceErrorInterface
 }
 
 type consentService struct {
@@ -72,9 +76,14 @@ func ConfigureConsentAuditRepo(r repositories.AuditRepoInterface) ConsentService
 	return func(s *consentService) { s.auditRepo = r }
 }
 
+// storableFields are the details a user may choose to keep, encrypted. The street address and
+// the document number are never stored (see the consent text).
+var storableFields = map[string]bool{
+	"first_name": true, "last_name": true, "dob": true, "expiry_date": true, "issuing_country": true,
+}
+
 func (svc *consentService) StoreConsent(ctx context.Context, db *gorm.DB, params *StoreConsentParams) (*StoreConsentResult, ServiceErrorInterface) {
 	cfg := config.Get()
-	collectionID := cfg.CollectionID()
 
 	// 1. Load and validate session.
 	session, err := svc.sessionRepo.GetBySessionAndUser(db, params.SessionID, params.UserID)
@@ -84,51 +93,35 @@ func (svc *consentService) StoreConsent(ctx context.Context, db *gorm.DB, params
 	if session.DecisionStatus != models.DecisionStatusVerified {
 		return nil, ErrBadRequest(fmt.Sprintf("session is not verified (current: %s)", session.DecisionStatus))
 	}
+	for _, f := range params.Fields {
+		if !storableFields[f] {
+			return nil, ErrBadRequest(fmt.Sprintf("%q can't be stored", f))
+		}
+	}
 
-	// 2. Load doc scan entity value from biometric check.
+	// 2. The text read from the ID, kept for at most 24 hours for this step.
 	docCheck, err := svc.checkRepo.GetLatestBySessionAndType(db, params.SessionID, models.EntityTypeDocScan)
 	if err != nil {
 		return nil, ErrInternalServer("doc scan check not found")
 	}
-	var extracted provider.DocumentData
-	if len(docCheck.EntityValue) > 0 {
-		_ = json.Unmarshal(docCheck.EntityValue, &extracted)
+	if len(docCheck.EntityValue) == 0 {
+		return nil, ErrCoded("DETAILS_EXPIRED", "These details are no longer available.", http.StatusGone)
 	}
+	var extracted provider.DocumentData
+	_ = json.Unmarshal(docCheck.EntityValue, &extracted)
 
 	fieldValues := map[string]string{
 		"first_name":      extracted.FirstName,
 		"last_name":       extracted.LastName,
 		"dob":             extracted.DOB,
-		"doc_number":      extracted.IDNumber,
 		"expiry_date":     extracted.Expiry,
 		"issuing_country": extracted.IssuingCountry,
-		"address":         extracted.Address,
 	}
 
-	// 3. Load liveness reference image from biometric check.
-	livenessCheck, err := svc.checkRepo.GetBySessionAndType(db, params.SessionID, models.EntityTypeLiveness)
-	if err != nil {
-		return nil, ErrInternalServer("liveness check not found")
-	}
-	refBytes, err := dataURLToBytes(livenessCheck.ReferenceImage)
-	if err != nil {
-		return nil, ErrInternalServer("decode reference image: " + err.Error())
-	}
-
-	// 5. Biometric duplicate check — SearchFacesByImage.
-	searchResult, searchErr := svc.face.SearchFacesByImage(ctx, refBytes, collectionID)
-	if searchErr == nil && searchResult != nil && searchResult.Found {
-		if searchResult.MatchedUserID != params.UserID {
-			return nil, ErrConflict("This face has already been used to verify another account.")
-		}
-		// Same user re-verifying — delete old face before re-enrolling.
-		_ = svc.face.DeleteFace(ctx, collectionID, searchResult.FaceID)
-	}
-
-	// 6. Store consent_records + encrypted verified_data.
+	// 3. Store consent_records + encrypted verified_data.
 	for _, fieldName := range params.Fields {
-		value, ok := fieldValues[fieldName]
-		if !ok || value == "" {
+		value := fieldValues[fieldName]
+		if value == "" {
 			continue
 		}
 
@@ -160,13 +153,11 @@ func (svc *consentService) StoreConsent(ctx context.Context, db *gorm.DB, params
 		}
 	}
 
-	// 7. Enroll face in collection/FaceList.
-	_, _ = svc.face.IndexFace(ctx, refBytes, collectionID, params.UserID)
+	// 4. Done with the text read from the ID.
+	_ = svc.checkRepo.PurgeSession(db, params.SessionID, false)
 
-	// 9. Audit log (best-effort).
-	details, _ := json.Marshal(map[string]any{
-		"fields": params.Fields,
-	})
+	// 5. Audit log (best-effort).
+	details, _ := json.Marshal(map[string]any{"fields": params.Fields})
 	_ = svc.auditRepo.Create(db, &models.AuditLog{
 		UserID:    params.UserID,
 		Action:    "consent_stored",
@@ -175,4 +166,12 @@ func (svc *consentService) StoreConsent(ctx context.Context, db *gorm.DB, params
 	})
 
 	return &StoreConsentResult{Stored: true}, nil
+}
+
+func (svc *consentService) DeleteSavedDetails(db *gorm.DB, userID string) ServiceErrorInterface {
+	if err := svc.consentRepo.DeleteVerifiedDataByUser(db, userID); err != nil {
+		return ErrInternalServer("delete saved details: " + err.Error())
+	}
+	_ = svc.auditRepo.Create(db, &models.AuditLog{UserID: userID, Action: "saved_details_deleted", Details: []byte("{}")})
+	return nil
 }

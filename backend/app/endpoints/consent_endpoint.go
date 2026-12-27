@@ -53,10 +53,30 @@ func (e *consentEndpoint) storeConsent(req *web.Request) web.Response {
 		Fields:    body.Fields,
 	})
 	if svcErr != nil {
-		return web.ErrWithStatus(svcErr.Description(), svcErr.HttpStatus())
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
 	}
 
 	return web.NewResponse(map[string]any{
 		"stored": result.Stored,
 	}, true, http.StatusOK, web.API_V1)
+}
+
+// DeleteSavedDetailsEndpoint deletes the details from the ID the caller chose to keep.
+func DeleteSavedDetailsEndpoint(opts ...ConsentEndpointOption) func(*web.Request) web.Response {
+	e := &consentEndpoint{svc: services.NewConsentService()}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e.deleteSavedDetails
+}
+
+func (e *consentEndpoint) deleteSavedDetails(req *web.Request) web.Response {
+	userID := req.Header("X-User-ID")
+	if userID == "" {
+		return web.ErrBadRequest("X-User-ID header is required")
+	}
+	if svcErr := e.svc.DeleteSavedDetails(db.Get(), userID); svcErr != nil {
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
+	}
+	return web.NewResponse(map[string]any{"deleted": true}, true, http.StatusOK, web.API_V1)
 }
