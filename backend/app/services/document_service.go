@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -20,6 +21,9 @@ type UploadDocumentParams struct {
 	SessionID string
 	UserID    string
 	DocBytes  []byte
+	// ChosenType is the ID the user said they would photograph: DocDriversLicense,
+	// DocStateID or DocPassport. Empty (an older app) skips the check.
+	ChosenType string
 }
 
 // UploadDocumentResult holds the output for UploadDocument. It carries only what the app
@@ -125,9 +129,12 @@ func ConfigureDocMarkVerified(f func(tx *gorm.DB, v verifiedUser) error) Documen
 var failureMessages = map[string]string{
 	CodeDocUnsupported:    "Please use a US driver's license, a US state ID or a passport.",
 	CodeDocUnreadable:     "We couldn't read your ID. Take the photo again in good light, with the whole card in view.",
+	CodeDocRetake:         "We couldn't read your ID. Take the photo again in good light, with the whole card in view.",
 	CodeDocExpired:        "This ID has expired. Please use a valid one.",
 	CodeUnder18:           "You must be 18 or older to verify.",
 	CodeFaceMismatch:      "Your selfie doesn't match the photo on your ID.",
+	CodeDocWrongType:      "That isn't the ID you chose. Take a photo of it, or go back and choose the ID you have.",
+	CodeFaceRetake:        "We couldn't match the photo on your ID to your selfie. Take the photo again in bright, even light, with no glare on the face.",
 	CodeDuplicateIdentity: "This ID or face is already used to verify another account.",
 }
 
@@ -182,13 +189,45 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 		return nil, ErrInternalServer("create doc scan check: " + err.Error())
 	}
 	docData, _, docErr := svc.doc.AnalyzeID(ctx, params.DocBytes)
-	if docErr != nil || docData == nil {
+	// A photo that couldn't be read may be taken again, in the same session, so the
+	// selfie doesn't have to be repeated. The last allowed photo ends the session.
+	unreadable := func(docType, missing string) (*UploadDocumentResult, ServiceErrorInterface) {
 		_ = svc.checkRepo.UpdateStatus(db, docCheck.CheckID, models.CheckStatusFailed)
-		return fail(CodeDocUnreadable, "")
+		slog.Info("[document] unreadable", "missing", missing, "documentType", docType,
+			"photo", docAttempts+1, "of", MaxDocPhotosPerSession)
+		if docAttempts+1 >= MaxDocPhotosPerSession {
+			return fail(CodeDocUnreadable, docType)
+		}
+		svc.audit(db, params, "document_retake", map[string]any{"missing": missing, "documentType": docType})
+		return nil, ErrCoded(CodeDocRetake, failureMessages[CodeDocRetake], http.StatusUnprocessableEntity)
+	}
+
+	if docErr != nil || docData == nil {
+		if docErr != nil {
+			slog.Warn("[document] provider error", "error", docErr.Error())
+		}
+		return unreadable("", "document")
 	}
 
 	// 4. The ID rules: accepted type, readable, not expired, 18+.
 	checked, code := checkDocument(docData, now)
+	if code == CodeDocUnreadable {
+		// checked is empty here; the type as read, if any, is still worth logging.
+		return unreadable(docData.DocumentType, unreadableField(docData))
+	}
+	if code == "" && params.ChosenType != "" && params.ChosenType != checked.Type {
+		// A passport photographed after choosing "driver's license", say. The photo is
+		// refused; another may be taken, within the same photo limit.
+		_ = svc.checkRepo.UpdateStatus(db, docCheck.CheckID, models.CheckStatusFailed)
+		slog.Info("[document] wrong type", "chosen", params.ChosenType, "read", checked.Type,
+			"photo", docAttempts+1, "of", MaxDocPhotosPerSession)
+		// The last allowed photo ends the session, under a code that does not offer a retake.
+		if docAttempts+1 >= MaxDocPhotosPerSession {
+			return fail(CodeDocUnsupported, checked.Type)
+		}
+		svc.audit(db, params, "document_retake", map[string]any{"wrongType": checked.Type, "chosen": params.ChosenType})
+		return nil, ErrCoded(CodeDocWrongType, failureMessages[CodeDocWrongType], http.StatusUnprocessableEntity)
+	}
 	if code != "" {
 		_ = svc.checkRepo.UpdateStatus(db, docCheck.CheckID, models.CheckStatusFailed)
 		return fail(code, checked.Type)
@@ -229,7 +268,9 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 	if err != nil {
 		return nil, ErrInternalServer("create face match check: " + err.Error())
 	}
-	match, fmErr := svc.face.CompareFaces(ctx, refBytes, params.DocBytes)
+	// Smaller copies for face detection: much faster to upload, as good to match.
+	refBytes = faceImage(refBytes)
+	match, fmErr := svc.face.CompareFaces(ctx, refBytes, faceImage(params.DocBytes))
 	if fmErr != nil {
 		_ = svc.checkRepo.UpdateStatus(db, fmCheck.CheckID, models.CheckStatusFailed)
 		return nil, ErrBadGateway("face match: " + fmErr.Error())
@@ -238,6 +279,15 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 	_ = svc.checkRepo.UpdateEntityValue(db, fmCheck.CheckID, fmEntityJSON, nil, nil)
 	if !match.Passed {
 		_ = svc.checkRepo.UpdateStatus(db, fmCheck.CheckID, models.CheckStatusFailed)
+		score, cutoff := match.Similarity/100.0, match.Threshold/100.0
+		slog.Info("[document] face mismatch", "score", score, "cutoff", cutoff,
+			"photo", docAttempts+1, "of", MaxDocPhotosPerSession)
+		// A near miss may send a new photo of the ID, within the same photo limit.
+		if faceNearMiss(score, cutoff) && docAttempts+1 < MaxDocPhotosPerSession {
+			_ = svc.checkRepo.UpdateStatus(db, docCheck.CheckID, models.CheckStatusFailed)
+			svc.audit(db, params, "face_retake", map[string]any{"documentType": checked.Type})
+			return nil, ErrCoded(CodeFaceRetake, failureMessages[CodeFaceRetake], http.StatusUnprocessableEntity)
+		}
 		return fail(CodeFaceMismatch, checked.Type)
 	}
 	_ = svc.checkRepo.UpdateStatus(db, fmCheck.CheckID, models.CheckStatusSucceeded)

@@ -46,6 +46,14 @@ func (e *documentEndpoint) uploadDocument(req *web.Request) web.Response {
 		return web.ErrBadRequest("sessionId is required")
 	}
 
+	// The ID the user chose in the app; optional, so older apps still work.
+	chosenType := strings.TrimSpace(req.FormValue("documentType"))
+	switch chosenType {
+	case "", services.DocDriversLicense, services.DocStateID, services.DocPassport:
+	default:
+		return web.ErrBadRequest("documentType must be drivers_license, state_id or passport")
+	}
+
 	file, _, err := req.FormFile("file")
 	if err != nil {
 		return web.ErrBadRequest("file is required: " + err.Error())
@@ -58,9 +66,10 @@ func (e *documentEndpoint) uploadDocument(req *web.Request) web.Response {
 	}
 
 	result, svcErr := e.svc.UploadDocument(req.Context(), db.Get(), &services.UploadDocumentParams{
-		SessionID: sessionID,
-		UserID:    userID,
-		DocBytes:  docBytes,
+		SessionID:  sessionID,
+		UserID:     userID,
+		DocBytes:   docBytes,
+		ChosenType: chosenType,
 	})
 	if svcErr != nil {
 		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())

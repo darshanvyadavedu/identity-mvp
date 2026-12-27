@@ -17,9 +17,13 @@ A user must be verified to like posts (social-api checks `users.id_verified` and
 
 ### Rules
 
-- Accepted IDs: US driver's license, US state ID, passport (any country). 18 or older. Not expired.
+- Accepted IDs: US driver's license, US state ID, passport (any country). 18 or older. Not expired. A license with no country read counts as US only if it names a US state or ZIP code. `ALLOW_NON_US_LICENSES=on` accepts licenses from other countries, with no state or city claims, for testing outside the US; never turn it on in production. The app sends the ID the user chose (`documentType`); a photo of a different ID is refused with `DOC_WRONG_TYPE` and may be retaken within the 3-photo limit.
 - One ID and one face per account (blind index of type + issuer + number; face search).
-- At most 3 sessions per user per 24 hours.
+- At most 5 sessions per user per 24 hours (`VERIFICATION_ATTEMPTS_PER_DAY`; 0 means no limit).
+- The selfie must match the ID photo with a similarity of at least 0.55 (`FACE_MATCH_THRESHOLD`, between 0 and 1). A score up to 0.10 below the cutoff is a near miss: the user may take the ID photo again (`FACE_RETAKE`), within the 3-photo limit. Lower scores fail.
+- Up to 3 photos of the ID per session: an unreadable one returns `DOC_RETAKE` and keeps the selfie; the 3rd ends the session with `DOC_UNREADABLE`.
+- Face templates are deleted 3 years after the user's last sign-in or verification, and when the account no longer exists. This runs hourly only with `FACE_TEMPLATE_CLEANUP=on`: set it only where this database and the face list (`AZURE_FACE_LIST_ID`) belong to the same environment, because every template whose user this database doesn't have is deleted. Never share a face list between environments.
+- Selfie images, raw provider answers and the text read from the ID are deleted 24 hours after a session starts, and unfinished sessions are ended (`SESSION_EXPIRED`). This runs when the service starts and every hour.
 - Biometric consent (`app/services/consent/<version>.txt`, current `2026-12`) is stored in
   `biometric_consents` before any capture. `DELETE /api/sessions/consent` withdraws it and deletes
   the face template.
@@ -34,10 +38,11 @@ Errors are `{"success": false, "error": {"code": "...", "description": "..."}}`.
 |------|--------|------|
 | `BIOMETRIC_CONSENT_REQUIRED` | 400 | `POST /api/sessions` without `{"biometricConsent":{"accepted":true,"policyVersion":"2026-12"}}` |
 | `ALREADY_VERIFIED` | 409 | the user is verified and it hasn't expired |
-| `TOO_MANY_ATTEMPTS` | 429 | a 4th session within 24 hours |
+| `TOO_MANY_ATTEMPTS` | 429 | more sessions in 24 hours than `VERIFICATION_ATTEMPTS_PER_DAY` |
 | `LIVENESS_REQUIRED` | 400 | a document before a passed liveness check |
 | `DOC_UNSUPPORTED` | 422 | not one of the accepted IDs |
-| `DOC_UNREADABLE` | 422 | type, number, birth date or expiry couldn't be read |
+| `DOC_RETAKE` | 422 | the photo couldn't be read; take another in the same session |
+| `DOC_UNREADABLE` | 422 | the last allowed photo couldn't be read; the session ends |
 | `DOC_EXPIRED` | 422 | the ID has expired |
 | `UNDER_18` | 422 | younger than 18 |
 | `FACE_MISMATCH` | 422 | the selfie doesn't match the ID photo |
@@ -153,4 +158,4 @@ backend/
 - Identity fields (name, DOB) are never stored in plaintext — only HMAC-SHA256 blind indexes for dedup
 - Verified data is encrypted at rest with AES-256-GCM (`ENCRYPTION_KEY`)
 - Reference images are stored as base64 data URLs in the `biometric_checks` table
-- Face comparison thresholds: AWS 80% similarity / Azure 70% confidence
+- Face comparison thresholds: AWS 80% similarity / Azure `FACE_MATCH_THRESHOLD` confidence (default 0.55)

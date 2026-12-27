@@ -25,6 +25,7 @@ func Init(router *httprouter.Router) {
 		fmt.Fprintf(w, "Identity Verification API (provider: %s)\n\n"+
 			"  POST /api/sessions                                        — create liveness session (needs biometric consent)\n"+
 			"  DELETE /api/sessions/consent                              — withdraw biometric consent, delete face template\n"+
+			"  DELETE /api/sessions/details                              — delete the saved details from the ID\n"+
 			"  GET  /api/sessions/:sessionId/result                      — fetch liveness result\n"+
 			"  POST /api/documents                                       — upload ID document\n"+
 			"  POST /api/sessions/:sessionId/consent                     — store consent & verified data\n\n"+
@@ -45,6 +46,9 @@ func Init(router *httprouter.Router) {
 
 	router.DELETE("/api/sessions/consent",
 		web.Serve(commonMiddlewares, endpoints.RevokeConsentEndpoint()))
+
+	router.DELETE("/api/sessions/details",
+		web.Serve(commonMiddlewares, endpoints.DeleteSavedDetailsEndpoint()))
 
 	router.GET("/api/sessions/:sessionId/result",
 		web.Serve(commonMiddlewares, endpoints.GetLivenessResultEndpoint()))

@@ -21,7 +21,7 @@ type Provider struct {
 func New() provider.IdentityProvider {
 	cfg := config.Get()
 	return &Provider{
-		face: &faceClient{endpoint: cfg.AzureFaceEndpoint, key: cfg.AzureFaceKey},
+		face: &faceClient{threshold: cfg.FaceMatchThreshold, endpoint: cfg.AzureFaceEndpoint, key: cfg.AzureFaceKey},
 		doc:  &documentClient{endpoint: cfg.AzureDocEndpoint, key: cfg.AzureDocKey},
 	}
 }
@@ -67,6 +67,10 @@ func (p *Provider) IndexFace(ctx context.Context, imgBytes []byte, collectionID,
 
 func (p *Provider) DeleteFace(ctx context.Context, collectionID, faceID string) error {
 	return p.face.deleteFace(ctx, collectionID, faceID)
+}
+
+func (p *Provider) ListFaces(ctx context.Context, collectionID string) ([]provider.StoredFace, error) {
+	return p.face.listFaces(ctx, collectionID)
 }
 
 func (p *Provider) AnalyzeID(ctx context.Context, imgBytes []byte) (*provider.DocumentData, []byte, error) {

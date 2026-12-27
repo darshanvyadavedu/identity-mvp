@@ -25,6 +25,10 @@ type FaceProvider interface {
 	// DeleteFace removes a face from the collection/list.
 	DeleteFace(ctx context.Context, collectionID, faceID string) error
 
+	// ListFaces returns every face enrolled in the collection/list, with the user
+	// each was enrolled for.
+	ListFaces(ctx context.Context, collectionID string) ([]StoredFace, error)
+
 	// EnsureResources creates provider-specific resources (face collections,
 	// face lists, etc.) on first use. Implementations must be idempotent.
 	EnsureResources(ctx context.Context) error
@@ -90,4 +94,10 @@ type DocumentData struct {
 	City       string `json:"city,omitempty"`
 	State      string `json:"state,omitempty"`
 	PostalCode string `json:"postalCode,omitempty"`
+}
+
+// StoredFace is a face template enrolled for duplicate checks.
+type StoredFace struct {
+	FaceID string
+	UserID string
 }

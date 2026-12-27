@@ -63,6 +63,10 @@ func (p *Provider) DeleteFace(ctx context.Context, collectionID, faceID string) 
 	return p.face.deleteFace(ctx, collectionID, faceID)
 }
 
+func (p *Provider) ListFaces(ctx context.Context, collectionID string) ([]provider.StoredFace, error) {
+	return p.face.listFaces(ctx, collectionID)
+}
+
 func (p *Provider) AnalyzeID(ctx context.Context, imgBytes []byte) (*provider.DocumentData, []byte, error) {
 	return p.doc.analyzeID(ctx, imgBytes)
 }

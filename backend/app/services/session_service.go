@@ -15,8 +15,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// MaxAttemptsPerDay is how many verification sessions a user may start in 24 hours.
-const MaxAttemptsPerDay = 3
+// MaxAttemptsPerDay is the default daily limit; config AttemptsPerDay overrides it.
+const MaxAttemptsPerDay = config.DefaultAttemptsPerDay
 
 // CreateSessionParams holds the input for CreateSession.
 type CreateSessionParams struct {
@@ -129,7 +129,7 @@ func (svc *sessionService) CreateSession(ctx context.Context, db *gorm.DB, param
 	if err != nil {
 		return nil, ErrInternalServer("count attempts: " + err.Error())
 	}
-	if attempts >= MaxAttemptsPerDay {
+	if limit := config.Get().AttemptsPerDay; limit > 0 && attempts >= int64(limit) {
 		return nil, ErrCoded(CodeTooManyAttempts,
 			"Too many verification attempts. Please try again in 24 hours.", http.StatusTooManyRequests)
 	}

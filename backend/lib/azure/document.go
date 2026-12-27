@@ -13,7 +13,7 @@ import (
 	"user-authentication/lib/provider"
 )
 
-const docIntelAPIVersion = "2024-02-29-preview"
+const docIntelAPIVersion = "2024-11-30"
 
 type documentClient struct {
 	endpoint string
@@ -31,7 +31,7 @@ func (c *documentClient) analyzeID(ctx context.Context, imgBytes []byte) (*provi
 	req.Header.Set("Ocp-Apim-Subscription-Key", c.key)
 	req.Header.Set("Content-Type", "application/octet-stream")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -53,7 +53,7 @@ func (c *documentClient) analyzeID(ctx context.Context, imgBytes []byte) (*provi
 		pollReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, operationURL, nil)
 		pollReq.Header.Set("Ocp-Apim-Subscription-Key", c.key)
 
-		pollResp, err := http.DefaultClient.Do(pollReq)
+		pollResp, err := httpClient.Do(pollReq)
 		if err != nil {
 			return nil, nil, err
 		}

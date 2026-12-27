@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"user-authentication/config"
 	"user-authentication/lib/provider"
 )
 
@@ -25,6 +26,9 @@ const (
 	CodeLivenessRequired  = "LIVENESS_REQUIRED"
 	CodeDocUnsupported    = "DOC_UNSUPPORTED"
 	CodeDocUnreadable     = "DOC_UNREADABLE"
+	CodeDocRetake         = "DOC_RETAKE"
+	CodeFaceRetake        = "FACE_RETAKE"
+	CodeDocWrongType      = "DOC_WRONG_TYPE"
 	CodeDocExpired        = "DOC_EXPIRED"
 	CodeUnder18           = "UNDER_18"
 	CodeFaceMismatch      = "FACE_MISMATCH"
@@ -42,9 +46,17 @@ type checkedDocument struct {
 // checkDocument applies the ID rules to what was read from the document. It returns the
 // failure code, or "" when the document is acceptable on the given day.
 func checkDocument(doc *provider.DocumentData, now time.Time) (checkedDocument, string) {
+	// No ID found in the photo at all: blurry, cut off or glare, not a wrong ID.
+	if strings.TrimSpace(doc.DocumentType) == "" {
+		return checkedDocument{}, CodeDocUnreadable
+	}
 	country := normalizeCountry(doc.IssuingCountry)
 	docType, ok := normalizeDocType(doc.DocumentType, country)
 	if !ok {
+		return checkedDocument{}, CodeDocUnsupported
+	}
+	foreignLicense := docType == DocDriversLicense && !usLicense(doc, country)
+	if foreignLicense && !config.Get().AllowNonUSLicenses {
 		return checkedDocument{}, CodeDocUnsupported
 	}
 	if strings.TrimSpace(doc.IDNumber) == "" {
@@ -66,13 +78,22 @@ func checkDocument(doc *provider.DocumentData, now time.Time) (checkedDocument, 
 		return checkedDocument{}, CodeUnder18
 	}
 	region := country
-	if docType != DocPassport {
+	if docType != DocPassport && !foreignLicense {
 		region = usState(doc.Region)
 		if region == "" {
 			region = usState(doc.State)
 		}
 	}
 	return checkedDocument{Type: docType, Expiry: expiry, Region: region}, ""
+}
+
+// usLicense reports whether a driver's license was issued in the US: the provider says
+// so, or, when it read no country, the license names a US state or a US ZIP code.
+func usLicense(doc *provider.DocumentData, country string) bool {
+	if country != "" {
+		return country == "US"
+	}
+	return usState(doc.Region) != "" || usState(doc.State) != "" || endsWithZIP(doc.Address)
 }
 
 // normalizeDocType maps a provider's document type to an accepted one. US driver's licenses
@@ -83,7 +104,8 @@ func normalizeDocType(raw, country string) (string, bool) {
 	case strings.Contains(t, "passport") && !strings.Contains(t, "card"):
 		return DocPassport, true
 	case strings.Contains(t, "driver"):
-		return DocDriversLicense, country == "US" || country == ""
+		// Where it was issued is checked by usLicense.
+		return DocDriversLicense, true
 	case strings.Contains(t, "nationalidentitycard"), strings.Contains(t, "stateid"), strings.Contains(t, "state_id"):
 		return DocStateID, country == "US"
 	}
@@ -128,14 +150,20 @@ func normalizeCountry(s string) string {
 // they are counted: "CA, US" and "Tracy, CA, US". Empty when the address can't support them.
 // Only these leave the service; the street, ZIP code and full address are never stored.
 func locationClaims(doc *provider.DocumentData, docType string) (state, city string) {
-	if docType == DocPassport {
+	country := normalizeCountry(doc.IssuingCountry)
+	if docType == DocPassport || (country != "" && country != "US") {
 		return "", ""
 	}
 	st := usState(doc.State)
 	c := strings.TrimSpace(doc.City)
 	if st == "" || c == "" {
 		// The provider did not split the address: take "…, City, ST 12345" from its last line.
+		// Unless the ID is known to be from the US, only a US ZIP code makes the line a US
+		// address: "DHAR, MP" on an Indian licence is not the Northern Mariana Islands.
 		pc, pst := splitCityState(doc.Address)
+		if country != "US" && !endsWithZIP(doc.Address) {
+			pc, pst = "", ""
+		}
 		if st == "" {
 			st = pst
 		}
@@ -147,7 +175,7 @@ func locationClaims(doc *provider.DocumentData, docType string) (state, city str
 		return "", ""
 	}
 	state = st + ", US"
-	if c = titleCase(c); c != "" {
+	if c = titleCase(strings.TrimRight(c, ".,;: ")); c != "" {
 		city = c + ", " + st + ", US"
 	}
 	return state, city
@@ -183,6 +211,12 @@ func splitCityState(address string) (city, state string) {
 		city = strings.Join(tail[:len(tail)-1], " ")
 	}
 	return city, state
+}
+
+// endsWithZIP reports whether an address's last line ends with a US ZIP code.
+func endsWithZIP(address string) bool {
+	fields := strings.Fields(address)
+	return len(fields) > 0 && isZIP(fields[len(fields)-1])
 }
 
 func isZIP(s string) bool {
@@ -237,4 +271,35 @@ var usStates = map[string]string{
 	"WA": "WASHINGTON", "WV": "WEST VIRGINIA", "WI": "WISCONSIN", "WY": "WYOMING",
 	"PR": "PUERTO RICO", "GU": "GUAM", "VI": "VIRGIN ISLANDS", "AS": "AMERICAN SAMOA",
 	"MP": "NORTHERN MARIANA ISLANDS",
+}
+
+// MaxDocPhotosPerSession is how many photos of an ID one session may send before an
+// unreadable one ends it.
+const MaxDocPhotosPerSession = 3
+
+// FaceNearMissMargin is how far below the face-match cutoff a score may fall and still
+// be offered a new photo of the ID, rather than failing. An old or worn ID photo often
+// scores just under the cutoff; a sharper photo of it usually clears it. Scores lower
+// than this fail at once.
+const FaceNearMissMargin = 0.10
+
+// faceNearMiss reports whether a face-match score, 0 to 1, missed the cutoff by no more
+// than FaceNearMissMargin.
+func faceNearMiss(score, cutoff float64) bool {
+	return score < cutoff && score >= cutoff-FaceNearMissMargin-1e-9 // 1e-9: float rounding
+}
+
+// unreadableField names what couldn't be read from an ID, for the logs. Never a value.
+func unreadableField(doc *provider.DocumentData) string {
+	switch {
+	case strings.TrimSpace(doc.DocumentType) == "":
+		return "whole document"
+	case strings.TrimSpace(doc.IDNumber) == "":
+		return "document number"
+	case func() bool { _, err := parseDocDate(doc.Expiry); return err != nil }():
+		return "expiry date"
+	case func() bool { _, err := parseDocDate(doc.DOB); return err != nil }():
+		return "birth date"
+	}
+	return "unknown"
 }

@@ -1,6 +1,9 @@
 package config
 
-import "os"
+import (
+	"os"
+	"strconv"
+)
 
 // Provider identifies which biometric/document provider to use.
 type Provider string
@@ -66,6 +69,26 @@ type Config struct {
 	// JWTSecret verifies the HS256 app tokens oauth-service issues. Required.
 	JWTSecret string
 
+	// AttemptsPerDay is how many verification sessions a user may start in 24 hours
+	// (VERIFICATION_ATTEMPTS_PER_DAY). 0 means no limit.
+	AttemptsPerDay int
+
+	// FaceMatchThreshold is the lowest selfie-to-ID similarity, 0 to 1, that
+	// passes. FACE_MATCH_THRESHOLD; default DefaultFaceMatchThreshold.
+	FaceMatchThreshold float64
+
+	// FaceTemplateCleanup lets the hourly job delete face templates of deleted or
+	// long-inactive accounts. FACE_TEMPLATE_CLEANUP=on; off by default. Turn it on
+	// only where this database and the face list belong together: the job deletes
+	// every template whose user this database doesn't have.
+	FaceTemplateCleanup bool
+
+	// AllowNonUSLicenses accepts driver's licenses from outside the US, for testing
+	// from another country. ALLOW_NON_US_LICENSES=on; off by default, and never on in
+	// production: only US licenses are accepted there. Such a license gets no state
+	// or city claims.
+	AllowNonUSLicenses bool
+
 	// GoogleCloudProject, when set, makes request logs link to Cloud Trace.
 	GoogleCloudProject string
 }
@@ -119,8 +142,12 @@ func load() *Config {
 		LinkedInClientSecret: os.Getenv("LINKEDIN_CLIENT_SECRET"),
 		LinkedInRedirectURI:  os.Getenv("LINKEDIN_REDIRECT_URI"),
 
-		JWTSecret:          os.Getenv("JWT_SECRET"),
-		GoogleCloudProject: os.Getenv("GOOGLE_CLOUD_PROJECT"),
+		JWTSecret:           os.Getenv("JWT_SECRET"),
+		AttemptsPerDay:      getenvInt("VERIFICATION_ATTEMPTS_PER_DAY", DefaultAttemptsPerDay),
+		FaceMatchThreshold:  getenvFraction("FACE_MATCH_THRESHOLD", DefaultFaceMatchThreshold),
+		FaceTemplateCleanup: os.Getenv("FACE_TEMPLATE_CLEANUP") == "on",
+		AllowNonUSLicenses:  os.Getenv("ALLOW_NON_US_LICENSES") == "on",
+		GoogleCloudProject:  os.Getenv("GOOGLE_CLOUD_PROJECT"),
 	}
 }
 
@@ -130,6 +157,30 @@ func (c *Config) CollectionID() string {
 		return c.AzureFaceListID
 	}
 	return c.RekognitionCollectionID
+}
+
+// DefaultAttemptsPerDay is the daily limit on verification sessions when none is set.
+const DefaultAttemptsPerDay = 5
+
+// DefaultFaceMatchThreshold is the face-match cutoff when none is set.
+const DefaultFaceMatchThreshold = 0.55
+
+// getenvFraction reads a number above 0 and at most 1, or returns fallback.
+func getenvFraction(key string, fallback float64) float64 {
+	f, err := strconv.ParseFloat(os.Getenv(key), 64)
+	if err != nil || f <= 0 || f > 1 {
+		return fallback
+	}
+	return f
+}
+
+// getenvInt reads a whole number of 0 or more, or returns fallback.
+func getenvInt(key string, fallback int) int {
+	n, err := strconv.Atoi(os.Getenv(key))
+	if err != nil || n < 0 {
+		return fallback
+	}
+	return n
 }
 
 func getenv(key, fallback string) string {

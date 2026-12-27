@@ -9,6 +9,7 @@ import (
 
 	"user-authentication/app/models"
 	"user-authentication/app/repositories"
+	"user-authentication/config"
 	"user-authentication/lib/provider"
 
 	"github.com/google/uuid"
@@ -47,6 +48,11 @@ type fakeFace struct {
 	found      *provider.SearchFacesResult
 	indexed    []string
 	deleted    []string
+	stored     []provider.StoredFace
+}
+
+func (f *fakeFace) ListFaces(context.Context, string) ([]provider.StoredFace, error) {
+	return f.stored, nil
 }
 
 func (f *fakeFace) CreateLivenessSession(context.Context, string) (*provider.CreateSessionResult, error) {
@@ -277,5 +283,260 @@ func TestAttemptLimit(t *testing.T) {
 	db.Raw("SELECT count(*) FROM public.biometric_consents WHERE user_id = ?", user).Scan(&consents)
 	if consents != MaxAttemptsPerDay {
 		t.Fatalf("consents = %d, want one per session", consents)
+	}
+}
+
+func TestUnreadablePhotoCanBeRetaken(t *testing.T) {
+	db := testDB(t)
+	user := newUser(t, db)
+	face := &fakeFace{similarity: 92}
+	session := startedSession(t, db, user, face)
+	blurry := testLicense()
+	blurry.IDNumber = ""
+	for photo := 1; photo < MaxDocPhotosPerSession; photo++ {
+		_, err := upload(db, face, blurry, user, session)
+		if err == nil || err.Code() != CodeDocRetake {
+			t.Fatalf("photo %d: got %v, want %s", photo, err, CodeDocRetake)
+		}
+	}
+	// The selfie is still there, so a readable photo verifies without a new session.
+	if _, err := upload(db, face, testLicense(), user, session); err != nil {
+		t.Fatalf("readable photo after retakes: %v", err)
+	}
+	if ok, _ := repositories.IsVerified(db, user, testDay); !ok {
+		t.Fatal("not verified")
+	}
+}
+
+func TestLastUnreadablePhotoEndsTheSession(t *testing.T) {
+	db := testDB(t)
+	user := newUser(t, db)
+	face := &fakeFace{similarity: 92}
+	session := startedSession(t, db, user, face)
+	blurry := testLicense()
+	blurry.Expiry = "soon"
+	var err ServiceErrorInterface
+	for photo := 1; photo <= MaxDocPhotosPerSession; photo++ {
+		_, err = upload(db, face, blurry, user, session)
+	}
+	if err == nil || err.Code() != CodeDocUnreadable {
+		t.Fatalf("got %v, want %s", err, CodeDocUnreadable)
+	}
+	var kept int64
+	db.Raw(`SELECT count(*) FROM public.biometric_checks WHERE session_id = ? AND reference_image IS NOT NULL`, session).Scan(&kept)
+	if kept != 0 {
+		t.Fatal("kept the selfie after the session ended")
+	}
+}
+
+func TestNoAttemptLimitWhenSetToZero(t *testing.T) {
+	db := testDB(t)
+	user := newUser(t, db)
+	face := &fakeFace{}
+	saved := config.Get().AttemptsPerDay
+	config.Get().AttemptsPerDay = 0
+	t.Cleanup(func() { config.Get().AttemptsPerDay = saved })
+	for i := 0; i < MaxAttemptsPerDay+1; i++ {
+		startedSession(t, db, user, face)
+	}
+}
+
+// What was captured is gone 24 hours after a session starts, finished or not, as the
+// consent notice promises; newer sessions are left alone.
+func TestCapturesAreDeletedAfter24Hours(t *testing.T) {
+	db := testDB(t)
+	userID := newUser(t, db)
+	now := time.Now()
+	session := func(age time.Duration, status string) string {
+		var id string
+		if err := db.Raw(`INSERT INTO public.verification_sessions (user_id, status, created_at)
+			VALUES (?, ?, ?) RETURNING session_id`, userID, status, now.Add(-age)).Scan(&id).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, entity := range []string{"liveness", "doc_scan"} {
+			if err := db.Exec(`INSERT INTO public.biometric_checks
+				(session_id, user_id, entity_type, entity_value, reference_image, raw_response, created_at)
+				VALUES (?, ?, ?, '{"a":1}', 'data:image/jpeg;base64,AA==', '{"b":2}', ?)`,
+				id, userID, entity, now.Add(-age)).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		return id
+	}
+	abandoned := session(25*time.Hour, "liveness_passed")
+	finished := session(30*time.Hour, "completed")
+	recent := session(time.Hour, "liveness_passed")
+
+	if _, err := PurgeExpiredCaptures(db, now); err != nil {
+		t.Fatal(err)
+	}
+
+	type left struct {
+		Images, Raw, DocText int
+	}
+	count := func(sessionID string) left {
+		var l left
+		db.Raw(`SELECT count(reference_image) AS images, count(raw_response) AS raw,
+			count(*) FILTER (WHERE entity_type = 'doc_scan' AND entity_value IS NOT NULL) AS doc_text
+			FROM public.biometric_checks WHERE session_id = ?`, sessionID).Scan(&l)
+		return l
+	}
+	for _, id := range []string{abandoned, finished} {
+		if got := count(id); got != (left{}) {
+			t.Errorf("session %s still holds %+v", id, got)
+		}
+	}
+	if got := count(recent); got != (left{2, 2, 1}) {
+		t.Errorf("a recent session lost its captures: %+v", got)
+	}
+	var status, reason string
+	db.Raw(`SELECT status, coalesce(failure_reason, '') FROM public.verification_sessions WHERE session_id = ?`,
+		abandoned).Row().Scan(&status, &reason)
+	if status != "completed" || reason != CodeSessionExpired {
+		t.Errorf("abandoned session is %q/%q, want completed/%s", status, reason, CodeSessionExpired)
+	}
+	// The liveness result itself (not an image) is kept.
+	var verdicts int64
+	db.Raw(`SELECT count(*) FROM public.biometric_checks WHERE session_id = ? AND entity_type = 'liveness'
+		AND entity_value IS NOT NULL`, finished).Scan(&verdicts)
+	if verdicts != 1 {
+		t.Errorf("liveness verdict was removed")
+	}
+}
+
+// Saved details can be deleted on request; another user's stay.
+func TestSavedDetailsCanBeDeleted(t *testing.T) {
+	db := testDB(t)
+	me, other := newUser(t, db), newUser(t, db)
+	for _, u := range []string{me, other} {
+		if err := db.Exec(`INSERT INTO public.verified_data (user_id, field_name, encrypted_value)
+			VALUES (?, 'name', 'x'), (?, 'dob', 'y')`, u, u).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := NewConsentService().DeleteSavedDetails(db, me); err != nil {
+		t.Fatal(err.Description())
+	}
+	count := func(u string) (n int64) {
+		db.Raw(`SELECT count(*) FROM public.verified_data WHERE user_id = ?`, u).Scan(&n)
+		return n
+	}
+	if count(me) != 0 || count(other) != 2 {
+		t.Errorf("left %d of mine and %d of the other user's", count(me), count(other))
+	}
+	var audits int64
+	db.Raw(`SELECT count(*) FROM public.audit_logs WHERE user_id = ? AND action = 'saved_details_deleted'`, me).Scan(&audits)
+	if audits != 1 {
+		t.Errorf("deletion was not audited")
+	}
+}
+
+// Face templates go 3 years after the user's last interaction, and when the account
+// is gone; an active user's template stays.
+func TestFaceTemplatesAreDeletedWhenNoLongerKept(t *testing.T) {
+	db := testDB(t)
+	now := time.Now()
+	idle, active := newUser(t, db), newUser(t, db)
+	fourYearsAgo := now.Add(-4 * 365 * 24 * time.Hour)
+	db.Exec(`UPDATE public.users SET created_at = ?, last_login_at = ? WHERE user_id = ?`, fourYearsAgo, fourYearsAgo, idle)
+	for user, faceID := range map[string]string{idle: "face-idle", active: "face-active"} {
+		if err := db.Exec(`INSERT INTO public.biometric_consents
+			(user_id, policy_version, consent_text_hash, provider_face_id) VALUES (?, '2026-12', 'h', ?)`,
+			user, faceID).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := uuid.NewString() // an account deleted since
+	face := &fakeFace{stored: []provider.StoredFace{
+		{FaceID: "face-idle", UserID: idle},
+		{FaceID: "face-active", UserID: active},
+		{FaceID: "face-gone", UserID: gone},
+	}}
+
+	done, err := PurgeFaceTemplates(context.Background(), db, face, "list", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Inactive != 1 || done.Orphaned != 1 {
+		t.Errorf("deleted %+v, want 1 inactive and 1 orphaned", done)
+	}
+	deleted := map[string]bool{}
+	for _, id := range face.deleted {
+		deleted[id] = true
+	}
+	if !deleted["face-idle"] || !deleted["face-gone"] || deleted["face-active"] {
+		t.Errorf("deleted %v", face.deleted)
+	}
+	var revoked, kept int64
+	db.Raw(`SELECT count(*) FROM public.biometric_consents WHERE user_id = ? AND revoked_at IS NOT NULL
+		AND provider_face_id IS NULL`, idle).Scan(&revoked)
+	db.Raw(`SELECT count(*) FROM public.biometric_consents WHERE user_id = ? AND revoked_at IS NULL
+		AND provider_face_id = 'face-active'`, active).Scan(&kept)
+	if revoked != 1 || kept != 1 {
+		t.Errorf("idle consent ended: %d, active consent kept: %d", revoked, kept)
+	}
+}
+
+// A face score just under the cutoff, as an old ID photo gives, may send a new photo of
+// the ID; a sharper photo that clears the cutoff then verifies in the same session.
+func TestFaceNearMissCanBeRetaken(t *testing.T) {
+	db := testDB(t)
+	user := newUser(t, db)
+	face := &fakeFace{similarity: 65}
+	session := startedSession(t, db, user, face)
+	_, err := upload(db, face, testLicense(), user, session)
+	if err == nil || err.Code() != CodeFaceRetake || err.HttpStatus() != http.StatusUnprocessableEntity {
+		t.Fatalf("near miss: got %v, want %s", err, CodeFaceRetake)
+	}
+	face.similarity = 75
+	if _, err := upload(db, face, testLicense(), user, session); err != nil {
+		t.Fatalf("clear match after a near miss: %v", err)
+	}
+	if ok, _ := repositories.IsVerified(db, user, testDay); !ok {
+		t.Fatal("not verified")
+	}
+}
+
+// Near misses share the photo limit: the last allowed photo fails as a mismatch.
+func TestLastFaceNearMissEndsTheSession(t *testing.T) {
+	db := testDB(t)
+	user := newUser(t, db)
+	face := &fakeFace{similarity: 65}
+	session := startedSession(t, db, user, face)
+	var err ServiceErrorInterface
+	for photo := 1; photo <= MaxDocPhotosPerSession; photo++ {
+		_, err = upload(db, face, testLicense(), user, session)
+	}
+	if err == nil || err.Code() != CodeFaceMismatch {
+		t.Fatalf("got %v, want %s", err, CodeFaceMismatch)
+	}
+	var reason string
+	db.Raw("SELECT failure_reason FROM public.verification_sessions WHERE session_id = ?", session).Scan(&reason)
+	if reason != CodeFaceMismatch {
+		t.Fatalf("failure_reason = %q", reason)
+	}
+}
+
+// A photo of a different ID than the one chosen is refused; the right one then verifies.
+func TestWrongIDTypeIsRefused(t *testing.T) {
+	db := testDB(t)
+	user := newUser(t, db)
+	face := &fakeFace{similarity: 92}
+	session := startedSession(t, db, user, face)
+	svc := NewDocumentService(ConfigureDocProviders(fakeDoc{testLicense()}, face), ConfigureDocClock(func() time.Time { return testDay }))
+	send := func(chosen string) ServiceErrorInterface {
+		_, err := svc.UploadDocument(context.Background(), db, &UploadDocumentParams{
+			SessionID: session, UserID: user, DocBytes: []byte("jpeg"), ChosenType: chosen,
+		})
+		return err
+	}
+	if err := send(DocPassport); err == nil || err.Code() != CodeDocWrongType {
+		t.Fatalf("license sent as a passport: got %v, want %s", err, CodeDocWrongType)
+	}
+	if ok, _ := repositories.IsVerified(db, user, testDay); ok {
+		t.Fatal("verified with the wrong ID type")
+	}
+	if err := send(DocDriversLicense); err != nil {
+		t.Fatalf("license sent as a license: %v", err)
 	}
 }

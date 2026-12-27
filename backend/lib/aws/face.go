@@ -139,6 +139,25 @@ func (c *faceClient) deleteFace(ctx context.Context, collectionID, faceID string
 	return err
 }
 
+func (c *faceClient) listFaces(ctx context.Context, collectionID string) ([]provider.StoredFace, error) {
+	var faces []provider.StoredFace
+	pages := rekognition.NewListFacesPaginator(c.client, &rekognition.ListFacesInput{
+		CollectionId: aws.String(collectionID),
+	})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range page.Faces {
+			faces = append(faces, provider.StoredFace{
+				FaceID: aws.ToString(f.FaceId), UserID: aws.ToString(f.ExternalImageId),
+			})
+		}
+	}
+	return faces, nil
+}
+
 func (c *faceClient) indexFace(ctx context.Context, imgBytes []byte, collectionID, userID string) (string, error) {
 	out, err := c.client.IndexFaces(ctx, &rekognition.IndexFacesInput{
 		CollectionId:        aws.String(collectionID),

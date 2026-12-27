@@ -17,6 +17,7 @@ How long we keep it
 - Your selfie image, ID photo and raw results are deleted as soon as we decide, and never later than 24 hours after you finish.
 - To stop one ID or face being used for several accounts, we keep a face template and a one-way code made from your document number. The face template is deleted when you withdraw this consent, delete your account, or 3 years after your last interaction with us, whichever comes first.
 - We keep only: that you are verified, until when (your ID's expiry date), and your state and city.
+- Only if you choose to, after you are verified: your name, date of birth, ID expiry date and issuing country, encrypted. We keep these until you ask us to delete them.
 
 Your choices
 - Verification is optional. Without it you can still use Officials Media, but you cannot like posts.

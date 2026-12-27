@@ -29,6 +29,9 @@ type StoreConsentResult struct {
 // ConsentServiceInterface defines the contract for consent operations.
 type ConsentServiceInterface interface {
 	StoreConsent(ctx context.Context, db *gorm.DB, params *StoreConsentParams) (*StoreConsentResult, ServiceErrorInterface)
+	// DeleteSavedDetails deletes the details from the ID the user chose to keep.
+	// Their verified status stays; it holds none of these details.
+	DeleteSavedDetails(db *gorm.DB, userID string) ServiceErrorInterface
 }
 
 type consentService struct {
@@ -163,4 +166,12 @@ func (svc *consentService) StoreConsent(ctx context.Context, db *gorm.DB, params
 	})
 
 	return &StoreConsentResult{Stored: true}, nil
+}
+
+func (svc *consentService) DeleteSavedDetails(db *gorm.DB, userID string) ServiceErrorInterface {
+	if err := svc.consentRepo.DeleteVerifiedDataByUser(db, userID); err != nil {
+		return ErrInternalServer("delete saved details: " + err.Error())
+	}
+	_ = svc.auditRepo.Create(db, &models.AuditLog{UserID: userID, Action: "saved_details_deleted", Details: []byte("{}")})
+	return nil
 }
