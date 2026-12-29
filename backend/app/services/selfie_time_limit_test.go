@@ -8,6 +8,7 @@ import (
 
 	"user-authentication/app/models"
 	"user-authentication/app/repositories"
+	"user-authentication/config"
 	"user-authentication/lib/provider"
 
 	"gorm.io/gorm"
@@ -34,6 +35,10 @@ func selfieAt(t *testing.T, db *gorm.DB, sessionID string, at time.Time) {
 		WHERE session_id = ? AND entity_type = 'liveness'`, at, sessionID).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Exec(`UPDATE public.verification_sessions SET created_at = ? WHERE session_id = ?`,
+		at.Add(-10*time.Minute), sessionID).Error; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func images(db *gorm.DB, sessionID string) (n int64) {
@@ -54,7 +59,7 @@ func TestIDIsAcceptedUpToTheTimeLimit(t *testing.T) {
 	db := testDB(t)
 	user, face := newUser(t, db), &fakeFace{similarity: 92}
 	session := startedSession(t, db, user, face)
-	selfieAt(t, db, session, testDay.Add(-SelfieTimeLimit))
+	selfieAt(t, db, session, testDay.Add(-CaptureLimit))
 	if _, err := upload(db, face, testLicense(), user, session); err != nil {
 		t.Fatalf("upload at the limit: %s", err.Code())
 	}
@@ -64,7 +69,7 @@ func TestLateIDEndsTheSessionAndDeletesTheSelfie(t *testing.T) {
 	db := testDB(t)
 	user, face := newUser(t, db), &fakeFace{similarity: 92}
 	session := startedSession(t, db, user, face)
-	selfieAt(t, db, session, testDay.Add(-SelfieTimeLimit-time.Second))
+	selfieAt(t, db, session, testDay.Add(-CaptureLimit-time.Second))
 
 	// The second try finds the session already ended and gets the same answer.
 	for range 2 {
@@ -113,7 +118,7 @@ func TestSelfieResultIsRecordedOnce(t *testing.T) {
 	}
 
 	// The time limit was not restarted, so the clean-up ends the session...
-	if _, err := PurgeStaleSelfies(db, time.Now()); err != nil {
+	if err := PurgeCaptures(db, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	// ...and asking once more does not bring it or the image back.
@@ -134,9 +139,9 @@ func TestCleanUpEndsOnlyStaleSelfies(t *testing.T) {
 		selfieAt(t, db, session, now.Add(-age))
 		return user, session
 	}
-	staleUser, stale := start(SelfieTimeLimit + 2*time.Minute)
+	staleUser, stale := start(CaptureLimit + 2*time.Minute)
 	// Sent just in time, so its ID may still be being checked.
-	graceUser, grace := start(SelfieTimeLimit + 30*time.Second)
+	graceUser, grace := start(CaptureLimit + 30*time.Second)
 	_, fresh := start(time.Minute)
 	// A session that ended, but whose own delete failed.
 	_, leftover := start(time.Minute)
@@ -144,7 +149,7 @@ func TestCleanUpEndsOnlyStaleSelfies(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := PurgeStaleSelfies(db, now); err != nil {
+	if err := PurgeCaptures(db, now); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]struct {
@@ -163,20 +168,61 @@ func TestCleanUpEndsOnlyStaleSelfies(t *testing.T) {
 	}
 }
 
-// A verified user still has 24 hours to save the details from the ID.
-func TestCleanUpKeepsVerifiedDetails(t *testing.T) {
+// The text read from the ID can be saved for CaptureLimit after verifying, then it goes.
+func TestDetailsCanBeSavedForALimitedTime(t *testing.T) {
 	db := testDB(t)
-	user, face := newUser(t, db), &fakeFace{similarity: 92}
-	session := startedSession(t, db, user, face)
-	if _, err := upload(db, face, testLicense(), user, session); err != nil {
-		t.Fatal(err.Code())
+	// Without a secret every ID has the same blind index, and counts as a duplicate.
+	secret := config.Get().HMACSecret
+	config.Get().HMACSecret = "test"
+	t.Cleanup(func() { config.Get().HMACSecret = secret })
+	verified := func(age time.Duration) (string, string) {
+		user, face := newUser(t, db), &fakeFace{similarity: 92}
+		session := startedSession(t, db, user, face)
+		if _, err := upload(db, face, testLicense(), user, session); err != nil {
+			t.Fatal(err.Code())
+		}
+		if err := db.Exec(`UPDATE public.biometric_checks SET created_at = ? WHERE session_id = ?`,
+			time.Now().Add(-age), session).Error; err != nil {
+			t.Fatal(err)
+		}
+		return user, session
 	}
-	if err := PurgeCaptures(db, time.Now().Add(time.Hour)); err != nil {
+	text := func(session string) (n int64) {
+		db.Raw(`SELECT count(entity_value) FROM public.biometric_checks WHERE session_id = ? AND entity_type = 'doc_scan'`, session).Scan(&n)
+		return n
+	}
+	_, recent := verified(CaptureLimit - time.Minute)
+	_, old := verified(CaptureLimit + 2*time.Minute)
+	if err := PurgeCaptures(db, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	var text int64
-	db.Raw(`SELECT count(entity_value) FROM public.biometric_checks WHERE session_id = ? AND entity_type = 'doc_scan'`, session).Scan(&text)
-	if text != 1 {
-		t.Error("the details of a verified user were deleted early")
+	if text(recent) != 1 || text(old) != 0 {
+		t.Errorf("after the clean-up: recent %d, old %d", text(recent), text(old))
+	}
+
+	// Too late is refused even before the clean-up has run.
+	user, late := verified(CaptureLimit + time.Second)
+	_, err := NewConsentService().StoreConsent(context.Background(), db,
+		&StoreConsentParams{SessionID: late, UserID: user, Fields: []string{"dob"}})
+	if err == nil || err.Code() != "DETAILS_EXPIRED" || text(late) != 0 {
+		t.Errorf("late save: %+v, %d left", err, text(late))
+	}
+}
+
+// A session left open can't be used to capture a selfie later.
+func TestOldSessionTakesNoSelfie(t *testing.T) {
+	db := testDB(t)
+	user, face := newUser(t, db), &livenessFace{}
+	created, err := NewSessionService(ConfigureSessionFace(face)).CreateSession(context.Background(), db,
+		&CreateSessionParams{UserID: user, ConsentAccepted: true, PolicyVersion: CurrentPolicyVersion})
+	if err != nil {
+		t.Fatal(err.Description())
+	}
+	db.Exec(`UPDATE public.verification_sessions SET created_at = ? WHERE session_id = ?`,
+		time.Now().Add(-CaptureLimit-2*time.Minute), created.SessionID)
+	_, err = NewLivenessService(ConfigureLivenessFace(face)).GetLivenessResult(context.Background(), db,
+		&GetLivenessResultParams{SessionID: created.SessionID, UserID: user})
+	if err == nil || err.Code() != CodeSessionExpired || face.polls != 0 || images(db, created.SessionID) != 0 {
+		t.Errorf("old session: %+v, asked %d times", err, face.polls)
 	}
 }

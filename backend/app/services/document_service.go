@@ -140,7 +140,7 @@ var failureMessages = map[string]string{
 
 func errSessionExpired() ServiceErrorInterface {
 	return ErrCoded(CodeSessionExpired,
-		"Too much time passed after your selfie. Please start again.", http.StatusGone)
+		"This took too long, so it has to be started again.", http.StatusGone)
 }
 
 func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, params *UploadDocumentParams) (*UploadDocumentResult, ServiceErrorInterface) {
@@ -164,9 +164,9 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 	if err != nil {
 		return nil, ErrInternalServer("liveness check record not found")
 	}
-	// The selfie counts only for SelfieTimeLimit. After that it is deleted, and the
+	// The selfie counts only for CaptureLimit. After that it is deleted, and the
 	// user starts again with a new one.
-	if now.Sub(livenessCheck.UpdatedAt) > SelfieTimeLimit {
+	if now.Sub(livenessCheck.UpdatedAt) > CaptureLimit {
 		_ = svc.sessionRepo.Finish(db, params.SessionID, string(models.DecisionStatusFailed), "", CodeSessionExpired)
 		if err := svc.checkRepo.PurgeSession(db, params.SessionID, false); err != nil {
 			slog.Error("[document] deleting an expired selfie failed", "error", err.Error())
@@ -342,7 +342,7 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 	}
 
 	// 10. The decision is made: delete the images now. The text read from the ID stays only
-	// for the optional "save my details" step, and the hourly purge removes it within 24 hours.
+	// for the optional "save my details" step, and goes after CaptureLimit.
 	_ = svc.checkRepo.PurgeSession(db, params.SessionID, true)
 	svc.audit(db, params, "document_verified", map[string]any{
 		"documentType": checked.Type, "similarity": match.Similarity, "stateClaim": state != "",

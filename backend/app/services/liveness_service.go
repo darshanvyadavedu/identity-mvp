@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"user-authentication/app/models"
 	"user-authentication/app/repositories"
@@ -102,6 +103,12 @@ func (svc *livenessService) GetLivenessResult(ctx context.Context, db *gorm.DB, 
 	// its time limit, and reopen a session that has ended.
 	if session.Status != models.SessionStatusPending {
 		return svc.recordedResult(db, session)
+	}
+
+	// Too old, as the clean-up would find it: nothing may be captured into it any more.
+	if time.Since(session.CreatedAt) > CaptureLimit+captureGrace {
+		_ = svc.sessionRepo.Finish(db, params.SessionID, string(models.DecisionStatusFailed), "", CodeSessionExpired)
+		return nil, errSessionExpired()
 	}
 
 	// 2. Poll the provider for liveness result.

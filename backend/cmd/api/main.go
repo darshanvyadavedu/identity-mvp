@@ -41,7 +41,7 @@ func main() {
 	if cfg.FaceTemplateCleanup {
 		face = services.ActiveFace()
 	}
-	go services.RunRetention(retention, db.Get(), face, cfg.CollectionID(), time.Hour)
+	go services.RunRetention(retention, db.Get(), face, cfg.CollectionID())
 
 	router := httprouter.New()
 	v1.Init(router)
