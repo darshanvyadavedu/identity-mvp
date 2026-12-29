@@ -23,12 +23,14 @@ A user must be verified to like posts (social-api checks `users.id_verified` and
 - The selfie must match the ID photo with a similarity of at least 0.55 (`FACE_MATCH_THRESHOLD`, between 0 and 1). A score up to 0.10 below the cutoff is a near miss: the user may take the ID photo again (`FACE_RETAKE`), within the 3-photo limit. Lower scores fail.
 - Up to 3 photos of the ID per session: an unreadable one returns `DOC_RETAKE` and keeps the selfie; the 3rd ends the session with `DOC_UNREADABLE`.
 - Face templates are deleted 3 years after the user's last sign-in or verification, and when the account no longer exists. This runs hourly only with `FACE_TEMPLATE_CLEANUP=on`: set it only where this database and the face list (`AZURE_FACE_LIST_ID`) belong to the same environment, because every template whose user this database doesn't have is deleted. Never share a face list between environments.
-- Selfie images, raw provider answers and the text read from the ID are deleted 24 hours after a session starts, and unfinished sessions are ended (`SESSION_EXPIRED`). This runs when the service starts and every hour.
+- The ID must be sent within 15 minutes of the passed selfie (`SelfieTimeLimit`). After that the session ends with `SESSION_EXPIRED`, the selfie image is deleted, and the user starts again, which counts as another session. An abandoned selfie is deleted by the clean-up, `POST /internal/retention`, which Cloud Scheduler calls every 7 minutes: about 23 minutes after the selfie at the latest. Set the schedule up once with `deploy/setup-retention-schedule.sh`.
+- Selfie images, raw provider answers and the text read from the ID are deleted 24 hours after a session starts, and unfinished sessions are ended (`SESSION_EXPIRED`). This is a backstop. Both clean-ups run when the service starts, every hour while it is awake, and on every scheduled call.
 - Biometric consent (`app/services/consent/<version>.txt`, current `2026-12`) is stored in
   `biometric_consents` before any capture. `DELETE /api/sessions/consent` withdraws it and deletes
   the face template.
 - Retention: face images, raw provider answers and ID text are deleted at the decision and never
-  kept past 24 hours (`public.purge_identity_data()`, hourly via pg_cron, officials-infra 0008).
+  kept past 24 hours. `public.purge_identity_data()` (officials-infra 0008) does the same in the
+  database where pg_cron is available; production does not have pg_cron on yet.
 
 ### Error codes
 
@@ -40,6 +42,7 @@ Errors are `{"success": false, "error": {"code": "...", "description": "..."}}`.
 | `ALREADY_VERIFIED` | 409 | the user is verified and it hasn't expired |
 | `TOO_MANY_ATTEMPTS` | 429 | more sessions in 24 hours than `VERIFICATION_ATTEMPTS_PER_DAY` |
 | `LIVENESS_REQUIRED` | 400 | a document before a passed liveness check |
+| `SESSION_EXPIRED` | 410 | the ID came more than 15 minutes after the selfie; start a new session |
 | `DOC_UNSUPPORTED` | 422 | not one of the accepted IDs |
 | `DOC_RETAKE` | 422 | the photo couldn't be read; take another in the same session |
 | `DOC_UNREADABLE` | 422 | the last allowed photo couldn't be read; the session ends |

@@ -63,8 +63,32 @@ func ConfigureLivenessCheckRepo(r repositories.BiometricCheckRepoInterface) Live
 	return func(s *livenessService) { s.checkRepo = r }
 }
 
+func ConfigureLivenessFace(f provider.FaceProvider) LivenessServiceOption {
+	return func(s *livenessService) { s.face = f }
+}
+
 func ConfigureLivenessAuditRepo(r repositories.AuditRepoInterface) LivenessServiceOption {
 	return func(s *livenessService) { s.auditRepo = r }
+}
+
+// recordedResult answers from what was saved when the selfie was decided.
+func (svc *livenessService) recordedResult(db *gorm.DB, session *models.VerificationSession) (*GetLivenessResultOutput, ServiceErrorInterface) {
+	if session.FailureReason == CodeSessionExpired {
+		return nil, errSessionExpired()
+	}
+	check, err := svc.checkRepo.GetBySessionAndType(db, session.SessionID, models.EntityTypeLiveness)
+	if err != nil {
+		return nil, ErrInternalServer("liveness check record not found")
+	}
+	var saved models.LivenessEntityValue
+	_ = json.Unmarshal(check.EntityValue, &saved)
+	return &GetLivenessResultOutput{
+		SessionID:          session.SessionID,
+		Complete:           true,
+		Passed:             check.Status == models.CheckStatusSucceeded,
+		LivenessStatus:     string(check.Status),
+		LivenessConfidence: saved.Confidence * 100,
+	}, nil
 }
 
 func (svc *livenessService) GetLivenessResult(ctx context.Context, db *gorm.DB, params *GetLivenessResultParams) (*GetLivenessResultOutput, ServiceErrorInterface) {
@@ -72,6 +96,12 @@ func (svc *livenessService) GetLivenessResult(ctx context.Context, db *gorm.DB, 
 	session, err := svc.sessionRepo.GetBySessionAndUser(db, params.SessionID, params.UserID)
 	if err != nil {
 		return nil, ErrNotFound("session not found")
+	}
+
+	// A decided selfie is not read again. That would store the image once more, restart
+	// its time limit, and reopen a session that has ended.
+	if session.Status != models.SessionStatusPending {
+		return svc.recordedResult(db, session)
 	}
 
 	// 2. Poll the provider for liveness result.

@@ -138,6 +138,11 @@ var failureMessages = map[string]string{
 	CodeDuplicateIdentity: "This ID or face is already used to verify another account.",
 }
 
+func errSessionExpired() ServiceErrorInterface {
+	return ErrCoded(CodeSessionExpired,
+		"Too much time passed after your selfie. Please start again.", http.StatusGone)
+}
+
 func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, params *UploadDocumentParams) (*UploadDocumentResult, ServiceErrorInterface) {
 	cfg := config.Get()
 	now := svc.now()
@@ -147,6 +152,9 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 	if err != nil {
 		return nil, ErrNotFound("session not found")
 	}
+	if session.FailureReason == CodeSessionExpired {
+		return nil, errSessionExpired()
+	}
 	if session.Status != models.SessionStatusLivenessPassed {
 		return nil, ErrCoded(CodeLivenessRequired, "Complete the live selfie check first.", http.StatusBadRequest)
 	}
@@ -155,6 +163,16 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 	livenessCheck, err := svc.checkRepo.GetBySessionAndType(db, params.SessionID, models.EntityTypeLiveness)
 	if err != nil {
 		return nil, ErrInternalServer("liveness check record not found")
+	}
+	// The selfie counts only for SelfieTimeLimit. After that it is deleted, and the
+	// user starts again with a new one.
+	if now.Sub(livenessCheck.UpdatedAt) > SelfieTimeLimit {
+		_ = svc.sessionRepo.Finish(db, params.SessionID, string(models.DecisionStatusFailed), "", CodeSessionExpired)
+		if err := svc.checkRepo.PurgeSession(db, params.SessionID, false); err != nil {
+			slog.Error("[document] deleting an expired selfie failed", "error", err.Error())
+		}
+		svc.audit(db, params, "session_expired", nil)
+		return nil, errSessionExpired()
 	}
 	if livenessCheck.ReferenceImage == "" {
 		return nil, ErrCoded(CodeLivenessRequired, "Complete the live selfie check first.", http.StatusBadRequest)
