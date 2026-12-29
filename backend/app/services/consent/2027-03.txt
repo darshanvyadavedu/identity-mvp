@@ -1,6 +1,6 @@
 Biometric and ID verification consent
 
-To like or comment on posts on Officials Media, we need to confirm you are a real adult with a government photo ID. Before we start, please read how we handle your face and ID.
+To post, like or comment on Officials Media, we need to confirm you are a real adult with a government photo ID. Before we start, please read how we handle your face and ID.
 
 What we collect
 - A short live video selfie, used to check you are a real person and to measure your face geometry (a biometric identifier).
@@ -16,13 +16,13 @@ Who processes it
 
 How long we keep it
 - We never save your selfie or the photo of your ID. Microsoft Azure holds your selfie only until we have checked it against your ID. It is deleted as soon as we decide, or if you stop partway, and never later than 24 hours after you took it. The raw results are deleted within the same time.
-- To stop one ID or face being used for several accounts, we keep a face template and a one-way code made from your document number. The face template is deleted when you withdraw this consent, delete your account, or 1 year after you last signed in or verified your ID, whichever comes first.
+- To stop one ID or face being used for several accounts, we keep a face template and a one-way code made from your document number. Both are deleted when you delete your ID data or your account. The face template is also deleted 1 year after you last signed in or verified your ID.
 - We keep only: that you are verified, until when (your ID's expiry date), and your state and city. We do not keep your name, date of birth or issuing country from your ID.
-- The state, city and profession stored with a like or dislike stay until you remove that reaction or delete your account, even after your ID expires.
+- The state, city and profession stored with a like or dislike stay until you remove that reaction or delete your account, even after your ID expires or you delete your ID data.
 
 Your choices
-- Verification is optional. Without it you can still use Officials Media, but you cannot like or comment on posts.
-- You can withdraw this consent at any time in Settings. We then delete your face template. You keep your verified status until your ID expires.
-- You can ask us to delete your data at any time.
+- Verification is optional. Without it you can read Officials Media, but you cannot post, like or comment.
+- You can withdraw this consent at any time by choosing "Delete my ID data" under ID verification in Settings. We then delete your face template, the code made from your document number, your state and your city. You are no longer verified, so you cannot post, like or comment until you verify again. We keep a record that you gave and withdrew this consent.
+- You can also ask us to delete your data at any time.
 
 By tapping "Agree and continue", you give your written consent to Officials Media and Microsoft Azure collecting, using and storing your biometric identifiers and ID information as described above, as required by the Illinois Biometric Information Privacy Act, the Texas Capture or Use of Biometric Identifier Act, Washington RCW 19.375, the Colorado Privacy Act and the California Consumer Privacy Act.

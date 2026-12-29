@@ -76,8 +76,9 @@ Errors are `{"success": false, "error": {"code": "...", "description": "..."}}`.
 | Method | Path | Description |
 |--------|------|-------------|
 | `POST` | `/api/sessions` | Create a liveness session (body: biometric consent) |
-| `DELETE` | `/api/sessions/consent` | Withdraw biometric consent and delete the face template |
+| `DELETE` | `/api/sessions/consent` | Withdraw biometric consent and delete the face template; stays verified. Older apps only |
 | `GET` | `/api/sessions/details` | What is verified and kept about the caller; names saved details, never their values |
+| `DELETE` | `/api/sessions/data` | Delete everything the ID check kept (face template, state, city, saved details, document code); the user is no longer verified. Needs officials-infra 0012 |
 | `DELETE` | `/api/sessions/details` | Delete the saved details |
 | `GET` | `/api/sessions/:sessionId/result` | Poll liveness result |
 | `POST` | `/api/documents` | Upload ID document (OCR, ID rules, face match, decision) |

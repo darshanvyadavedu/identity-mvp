@@ -29,6 +29,18 @@ func TestDeleteLivenessSession(t *testing.T) {
 	}
 }
 
+// A template that is already gone counts as deleted, so deleting can be tried again.
+func TestDeleteFace(t *testing.T) {
+	for status, ok := range map[int]bool{http.StatusOK: true, http.StatusNotFound: true, http.StatusInternalServerError: false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		err := (&faceClient{endpoint: srv.URL, key: "k"}).deleteFace(context.Background(), "list", "face")
+		srv.Close()
+		if (err == nil) != ok {
+			t.Errorf("status %d: error %v", status, err)
+		}
+	}
+}
+
 func TestLivenessResultOfAGoneSession(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()

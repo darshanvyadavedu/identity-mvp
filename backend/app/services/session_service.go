@@ -41,7 +41,11 @@ type SessionServiceInterface interface {
 	CreateSession(ctx context.Context, db *gorm.DB, params *CreateSessionParams) (*CreateSessionResult, ServiceErrorInterface)
 	// RevokeConsent withdraws the user's biometric consent and deletes their face template.
 	// Their verified status stays until the ID expires; it holds no biometric data.
+	// The app now offers DeleteIDData; older apps still call this.
 	RevokeConsent(ctx context.Context, db *gorm.DB, userID string) ServiceErrorInterface
+	// DeleteIDData deletes everything an ID check kept about the user, the face template
+	// included, and withdraws their consent. They are no longer verified.
+	DeleteIDData(ctx context.Context, db *gorm.DB, userID string) ServiceErrorInterface
 }
 
 type sessionService struct {
@@ -215,5 +219,25 @@ func (svc *sessionService) RevokeConsent(ctx context.Context, db *gorm.DB, userI
 	}
 	details, _ := json.Marshal(map[string]any{"faceTemplatesDeleted": len(faceIDs)})
 	_ = svc.auditRepo.Create(db, &models.AuditLog{UserID: userID, Action: "biometric_consent_revoked", Details: details})
+	return nil
+}
+
+func (svc *sessionService) DeleteIDData(ctx context.Context, db *gorm.DB, userID string) ServiceErrorInterface {
+	faceIDs, err := repositories.FaceTemplates(db, userID)
+	if err != nil {
+		return ErrInternalServer("read face templates: " + err.Error())
+	}
+	// The provider first: if it fails nothing has changed here, and the user can try again.
+	collectionID := config.Get().CollectionID()
+	for _, id := range faceIDs {
+		if err := svc.face.DeleteFace(ctx, collectionID, id); err != nil {
+			return ErrBadGateway("delete face template: " + err.Error())
+		}
+	}
+	if err := repositories.DeleteIdentityData(db, userID, svc.now()); err != nil {
+		return ErrInternalServer("delete ID data: " + err.Error())
+	}
+	details, _ := json.Marshal(map[string]any{"faceTemplatesDeleted": len(faceIDs)})
+	_ = svc.auditRepo.Create(db, &models.AuditLog{UserID: userID, Action: "id_data_deleted", Details: details})
 	return nil
 }
