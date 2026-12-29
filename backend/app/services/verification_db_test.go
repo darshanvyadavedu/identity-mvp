@@ -369,9 +369,8 @@ func TestNoAttemptLimitWhenSetToZero(t *testing.T) {
 	}
 }
 
-// What was captured is gone 24 hours after a session starts, finished or not, as the
-// consent notice promises; newer sessions are left alone.
-func TestCapturesAreDeletedAfter24Hours(t *testing.T) {
+// Captures go after CaptureLimit, finished or not; newer sessions are left alone.
+func TestCapturesAreDeletedAfterTheLimit(t *testing.T) {
 	db := testDB(t)
 	userID := newUser(t, db)
 	now := time.Now()
@@ -383,19 +382,19 @@ func TestCapturesAreDeletedAfter24Hours(t *testing.T) {
 		}
 		for _, entity := range []string{"liveness", "doc_scan"} {
 			if err := db.Exec(`INSERT INTO public.biometric_checks
-				(session_id, user_id, entity_type, entity_value, reference_image, raw_response, created_at)
-				VALUES (?, ?, ?, '{"a":1}', 'data:image/jpeg;base64,AA==', '{"b":2}', ?)`,
-				id, userID, entity, now.Add(-age)).Error; err != nil {
+				(session_id, user_id, entity_type, entity_value, reference_image, raw_response, created_at, updated_at)
+				VALUES (?, ?, ?, '{"a":1}', 'data:image/jpeg;base64,AA==', '{"b":2}', ?, ?)`,
+				id, userID, entity, now.Add(-age), now.Add(-age)).Error; err != nil {
 				t.Fatal(err)
 			}
 		}
 		return id
 	}
-	abandoned := session(25*time.Hour, "liveness_passed")
-	finished := session(30*time.Hour, "completed")
-	recent := session(time.Hour, "liveness_passed")
+	abandoned := session(17*time.Minute, "liveness_passed")
+	finished := session(20*time.Minute, "completed")
+	recent := session(10*time.Minute, "liveness_passed")
 
-	if _, err := PurgeExpiredCaptures(db, now); err != nil {
+	if err := PurgeCaptures(db, now); err != nil {
 		t.Fatal(err)
 	}
 

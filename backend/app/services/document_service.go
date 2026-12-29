@@ -138,6 +138,11 @@ var failureMessages = map[string]string{
 	CodeDuplicateIdentity: "This ID or face is already used to verify another account.",
 }
 
+func errSessionExpired() ServiceErrorInterface {
+	return ErrCoded(CodeSessionExpired,
+		"This took too long, so it has to be started again.", http.StatusGone)
+}
+
 func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, params *UploadDocumentParams) (*UploadDocumentResult, ServiceErrorInterface) {
 	cfg := config.Get()
 	now := svc.now()
@@ -147,6 +152,9 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 	if err != nil {
 		return nil, ErrNotFound("session not found")
 	}
+	if session.FailureReason == CodeSessionExpired {
+		return nil, errSessionExpired()
+	}
 	if session.Status != models.SessionStatusLivenessPassed {
 		return nil, ErrCoded(CodeLivenessRequired, "Complete the live selfie check first.", http.StatusBadRequest)
 	}
@@ -155,6 +163,16 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 	livenessCheck, err := svc.checkRepo.GetBySessionAndType(db, params.SessionID, models.EntityTypeLiveness)
 	if err != nil {
 		return nil, ErrInternalServer("liveness check record not found")
+	}
+	// The selfie counts only for CaptureLimit. After that it is deleted, and the
+	// user starts again with a new one.
+	if now.Sub(livenessCheck.UpdatedAt) > CaptureLimit {
+		_ = svc.sessionRepo.Finish(db, params.SessionID, string(models.DecisionStatusFailed), "", CodeSessionExpired)
+		if err := svc.checkRepo.PurgeSession(db, params.SessionID, false); err != nil {
+			slog.Error("[document] deleting an expired selfie failed", "error", err.Error())
+		}
+		svc.audit(db, params, "session_expired", nil)
+		return nil, errSessionExpired()
 	}
 	if livenessCheck.ReferenceImage == "" {
 		return nil, ErrCoded(CodeLivenessRequired, "Complete the live selfie check first.", http.StatusBadRequest)
@@ -324,7 +342,7 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 	}
 
 	// 10. The decision is made: delete the images now. The text read from the ID stays only
-	// for the optional "save my details" step, and the hourly purge removes it within 24 hours.
+	// for the optional "save my details" step, and goes after CaptureLimit.
 	_ = svc.checkRepo.PurgeSession(db, params.SessionID, true)
 	svc.audit(db, params, "document_verified", map[string]any{
 		"documentType": checked.Type, "similarity": match.Similarity, "stateClaim": state != "",

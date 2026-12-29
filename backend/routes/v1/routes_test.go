@@ -15,6 +15,9 @@ func TestRoutes(t *testing.T) {
 	if h, _, _ := r.Lookup(http.MethodDelete, "/api/sessions/consent"); h == nil {
 		t.Fatal("DELETE /api/sessions/consent is not routed")
 	}
+	if h, _, _ := r.Lookup(http.MethodPost, "/internal/retention"); h == nil {
+		t.Fatal("POST /internal/retention is not routed")
+	}
 	// The raw face image is no longer served.
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sessions/abc/liveness-image", nil))

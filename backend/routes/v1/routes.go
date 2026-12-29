@@ -59,6 +59,11 @@ func Init(router *httprouter.Router) {
 	router.POST("/api/sessions/:sessionId/consent",
 		web.Serve(commonMiddlewares, endpoints.StoreConsentEndpoint()))
 
+	// Deletes captures that are past their time. Cloud Scheduler calls it every few
+	// minutes. There is no app token here: Cloud Run lets in only the accounts allowed to
+	// call this service, and the gateway does not forward /internal.
+	router.POST("/internal/retention", web.Serve(nil, endpoints.RetentionEndpoint()))
+
 	// ── Profession verification ────────────────────────────────────────────────
 	router.POST("/api/professions",
 		web.Serve(commonMiddlewares, endpoints.StartProfessionVerificationEndpoint()))

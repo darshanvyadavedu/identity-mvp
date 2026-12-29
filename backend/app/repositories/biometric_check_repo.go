@@ -18,8 +18,8 @@ type BiometricCheckRepoInterface interface {
 	UpdateStatus(db *gorm.DB, checkID string, status models.CheckStatus) error
 	UpdateEntityValue(db *gorm.DB, checkID string, entityValue []byte, rawResponse []byte, referenceImage *string) error
 	// PurgeSession deletes the session's face images and raw provider answers. With keepDocText
-	// the text read from the ID stays for the optional "save my details" step (purged within
-	// 24 hours by public.purge_identity_data); otherwise it goes too.
+	// the text read from the ID stays for the optional "save my details" step (purged by
+	// services.PurgeCaptures); otherwise it goes too.
 	PurgeSession(db *gorm.DB, sessionID string, keepDocText bool) error
 }
 

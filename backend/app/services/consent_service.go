@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"user-authentication/app/models"
 	"user-authentication/app/repositories"
@@ -99,10 +101,16 @@ func (svc *consentService) StoreConsent(ctx context.Context, db *gorm.DB, params
 		}
 	}
 
-	// 2. The text read from the ID, kept for at most 24 hours for this step.
+	// 2. The text read from the ID, kept only for CaptureLimit for this step.
 	docCheck, err := svc.checkRepo.GetLatestBySessionAndType(db, params.SessionID, models.EntityTypeDocScan)
 	if err != nil {
 		return nil, ErrInternalServer("doc scan check not found")
+	}
+	if len(docCheck.EntityValue) > 0 && time.Since(docCheck.CreatedAt) > CaptureLimit {
+		if err := svc.checkRepo.PurgeSession(db, params.SessionID, false); err != nil {
+			slog.Error("[consent] deleting expired details failed", "error", err.Error())
+		}
+		docCheck.EntityValue = nil
 	}
 	if len(docCheck.EntityValue) == 0 {
 		return nil, ErrCoded("DETAILS_EXPIRED", "These details are no longer available.", http.StatusGone)
