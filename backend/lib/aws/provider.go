@@ -47,6 +47,9 @@ func (p *Provider) GetLivenessResult(ctx context.Context, providerSessionID stri
 	return p.face.getLivenessResult(ctx, providerSessionID)
 }
 
+// DeleteLivenessSession does nothing: Rekognition has no call for it.
+func (p *Provider) DeleteLivenessSession(context.Context, string) error { return nil }
+
 func (p *Provider) CompareFaces(ctx context.Context, refBytes, docBytes []byte) (*provider.CompareFacesResult, error) {
 	return p.face.compareFaces(ctx, refBytes, docBytes)
 }

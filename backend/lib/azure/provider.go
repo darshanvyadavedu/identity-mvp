@@ -53,6 +53,10 @@ func (p *Provider) GetLivenessResult(ctx context.Context, providerSessionID stri
 	return p.face.getLivenessResult(ctx, providerSessionID)
 }
 
+func (p *Provider) DeleteLivenessSession(ctx context.Context, providerSessionID string) error {
+	return p.face.deleteLivenessSession(ctx, providerSessionID)
+}
+
 func (p *Provider) CompareFaces(ctx context.Context, refBytes, docBytes []byte) (*provider.CompareFacesResult, error) {
 	return p.face.compareFaces(ctx, refBytes, docBytes)
 }

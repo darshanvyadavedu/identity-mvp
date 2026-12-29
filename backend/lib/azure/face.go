@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"user-authentication/lib/provider"
@@ -39,6 +41,9 @@ type createLivenessSessionResponse struct {
 	SessionID string `json:"sessionId"`
 	AuthToken string `json:"authToken"`
 }
+
+// errNotFound is a 404 from Azure.
+var errNotFound = errors.New("not found")
 
 func (c *faceClient) createLivenessSession(ctx context.Context, userID string) (*provider.CreateSessionResult, error) {
 	body, _ := json.Marshal(createLivenessSessionRequest{
@@ -137,6 +142,16 @@ func (c *faceClient) getLivenessResult(ctx context.Context, providerSessionID st
 		ReferenceBytes: refBytes,
 		RawResponse:    raw,
 	}, nil
+}
+
+// deleteLivenessSession deletes the session with its selfie. Azure would keep them for 48 hours.
+func (c *faceClient) deleteLivenessSession(ctx context.Context, providerSessionID string) error {
+	_, err := c.do(ctx, http.MethodDelete,
+		"/face/"+faceAPIVersion+"/detectLiveness-sessions/"+url.PathEscape(providerSessionID), "", nil)
+	if errors.Is(err, errNotFound) {
+		return nil
+	}
+	return err
 }
 
 // ── Face compare & dedup ──────────────────────────────────────────────────────
@@ -296,7 +311,11 @@ func (c *faceClient) do(ctx context.Context, method, path, contentType string, b
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("azure face API %s %s → %d: %s", method, path, resp.StatusCode, string(respBody))
+		err := fmt.Errorf("azure face API %s %s → %d: %s", method, path, resp.StatusCode, string(respBody))
+		if resp.StatusCode == http.StatusNotFound {
+			err = fmt.Errorf("%w: %w", errNotFound, err)
+		}
+		return nil, err
 	}
 	return respBody, nil
 }

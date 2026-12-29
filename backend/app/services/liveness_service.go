@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"user-authentication/app/models"
@@ -174,7 +175,15 @@ func (svc *livenessService) GetLivenessResult(ctx context.Context, db *gorm.DB, 
 		_ = svc.sessionRepo.UpdateStatus(db, params.SessionID, string(sessionStatus), string(decisionStatus))
 	}
 
-	// 7. Audit log (best-effort).
+	// 7. The provider's copy of the selfie is no longer needed. If this fails, the
+	// clean-up tries again.
+	if verdict == "live" || verdict == "failed" {
+		if err := deleteProviderSession(ctx, db, svc.face, session.SessionID, session.ProviderSessionID); err != nil {
+			slog.Error("[liveness] deleting the provider's session failed", "error", err.Error())
+		}
+	}
+
+	// 8. Audit log (best-effort).
 	auditDetails, _ := json.Marshal(map[string]any{
 		"verdict":        verdict,
 		"confidence":     confidence,

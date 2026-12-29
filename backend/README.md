@@ -22,12 +22,13 @@ A user must be verified to like posts (social-api checks `users.id_verified` and
 - At most 5 sessions per user per 24 hours (`VERIFICATION_ATTEMPTS_PER_DAY`; 0 means no limit).
 - The selfie must match the ID photo with a similarity of at least 0.55 (`FACE_MATCH_THRESHOLD`, between 0 and 1). A score up to 0.10 below the cutoff is a near miss: the user may take the ID photo again (`FACE_RETAKE`), within the 3-photo limit. Lower scores fail.
 - Up to 3 photos of the ID per session: an unreadable one returns `DOC_RETAKE` and keeps the selfie; the 3rd ends the session with `DOC_UNREADABLE`.
-- Face templates are deleted 3 years after the user's last sign-in or verification, and when the account no longer exists. This runs hourly only with `FACE_TEMPLATE_CLEANUP=on`: set it only where this database and the face list (`AZURE_FACE_LIST_ID`) belong to the same environment, because every template whose user this database doesn't have is deleted. Never share a face list between environments.
+- Face templates are deleted 1 year after the user's last sign-in or verification, and when the account no longer exists. This runs hourly only with `FACE_TEMPLATE_CLEANUP=on`: set it only where this database and the face list (`AZURE_FACE_LIST_ID`) belong to the same environment, because every template whose user this database doesn't have is deleted. Never share a face list between environments.
 - Everything captured lasts 15 minutes at most (`CaptureLimit`), plus the time until the next clean-up:
   - The ID must be sent within 15 minutes of the passed selfie. After that the session ends with `SESSION_EXPIRED`, the selfie image is deleted, and the user starts again, which counts as another session. A session with no selfie ends the same way, 15 minutes after it started.
   - The text read from the ID can be saved ("save my details") for 15 minutes after the ID was read, then it is deleted (`DETAILS_EXPIRED`).
+  - Azure's copy of the selfie session is deleted as soon as the result is saved here; Azure would keep it for 48 hours. The clean-up retries a delete that failed. `provider_session_id` is empty once it is gone.
   - The clean-up, `POST /internal/retention`, deletes what was abandoned. Cloud Scheduler calls it every 7 minutes, so it is gone after about 23 minutes at the latest. Set the schedule up once with `deploy/setup-retention-schedule.sh`. It also runs when the service starts and every 7 minutes while it is awake.
-- Biometric consent (`app/services/consent/<version>.txt`, current `2026-12`) is stored in
+- Biometric consent (`app/services/consent/<version>.txt`, current `2027-01`; `2026-12` is still accepted from older apps) is stored in
   `biometric_consents` before any capture. `DELETE /api/sessions/consent` withdraws it and deletes
   the face template.
 - Retention: face images, raw provider answers and ID text are deleted at the decision and never
@@ -56,7 +57,7 @@ Errors are `{"success": false, "error": {"code": "...", "description": "..."}}`.
 
 | Code | Status | When |
 |------|--------|------|
-| `BIOMETRIC_CONSENT_REQUIRED` | 400 | `POST /api/sessions` without `{"biometricConsent":{"accepted":true,"policyVersion":"2026-12"}}` |
+| `BIOMETRIC_CONSENT_REQUIRED` | 400 | `POST /api/sessions` without `{"biometricConsent":{"accepted":true,"policyVersion":"2027-01"}}` |
 | `ALREADY_VERIFIED` | 409 | the user is verified and it hasn't expired |
 | `TOO_MANY_ATTEMPTS` | 429 | more sessions in 24 hours than `VERIFICATION_ATTEMPTS_PER_DAY` |
 | `LIVENESS_REQUIRED` | 400 | a document before a passed liveness check |

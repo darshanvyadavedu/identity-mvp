@@ -109,7 +109,7 @@ func (svc *sessionService) CreateSession(ctx context.Context, db *gorm.DB, param
 
 	// 1. Written consent first: no face or ID is captured without it.
 	text, known := ConsentText(params.PolicyVersion)
-	if !params.ConsentAccepted || !known || params.PolicyVersion != CurrentPolicyVersion {
+	if !params.ConsentAccepted || !known || !acceptedPolicy(params.PolicyVersion) {
 		return nil, ErrCoded(CodeConsentRequired,
 			"Please read and accept the biometric consent (version "+CurrentPolicyVersion+") to continue.",
 			http.StatusBadRequest)

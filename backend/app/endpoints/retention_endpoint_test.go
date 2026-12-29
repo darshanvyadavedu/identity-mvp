@@ -1,6 +1,7 @@
 package endpoints
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,7 @@ func TestRetentionEndpoint(t *testing.T) {
 		want int
 	}{{nil, http.StatusOK}, {errors.New("db down"), http.StatusInternalServerError}} {
 		handler := web.Serve(nil, RetentionEndpoint(ConfigureRetentionPurge(
-			func(*gorm.DB, time.Time) error { return tc.err })))
+			func(context.Context, *gorm.DB, time.Time) error { return tc.err })))
 		rec := httptest.NewRecorder()
 		handler(rec, httptest.NewRequest(http.MethodPost, "/internal/retention", nil), nil)
 		if rec.Code != tc.want {
