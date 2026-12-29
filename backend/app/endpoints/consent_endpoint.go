@@ -2,6 +2,7 @@ package endpoints
 
 import (
 	"net/http"
+	"time"
 
 	"user-authentication/app/services"
 	"user-authentication/lib/db"
@@ -79,4 +80,50 @@ func (e *consentEndpoint) deleteSavedDetails(req *web.Request) web.Response {
 		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
 	}
 	return web.NewResponse(map[string]any{"deleted": true}, true, http.StatusOK, web.API_V1)
+}
+
+// VerificationSummaryEndpoint returns a handler for GET /api/sessions/details: what is
+// verified and kept about the caller. The router can't hold a fixed path next to
+// :sessionId, so any other ID is answered with 404 here.
+func VerificationSummaryEndpoint(opts ...ConsentEndpointOption) func(*web.Request) web.Response {
+	e := &consentEndpoint{svc: services.NewConsentService()}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e.verificationSummary
+}
+
+func (e *consentEndpoint) verificationSummary(req *web.Request) web.Response {
+	if req.Param("sessionId") != "details" {
+		return web.ErrWithCode("NOT_FOUND", "not found", http.StatusNotFound)
+	}
+	userID := req.Header("X-User-ID")
+	if userID == "" {
+		return web.ErrBadRequest("X-User-ID header is required")
+	}
+	s, svcErr := e.svc.VerificationSummary(db.Get(), userID)
+	if svcErr != nil {
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
+	}
+	saved := s.SavedFields
+	if saved == nil {
+		saved = []string{}
+	}
+	return web.NewResponse(map[string]any{
+		"verified":     s.Verified,
+		"verifiedOn":   dateOnly(s.VerifiedAt),
+		"expiresOn":    dateOnly(s.ExpiresAt),
+		"documentType": s.DocumentType,
+		"claims":       map[string]any{"state": s.State, "city": s.City},
+		"savedDetails": saved,
+		"faceTemplate": s.FaceTemplate,
+	}, true, http.StatusOK, web.API_V1)
+}
+
+// dateOnly is YYYY-MM-DD, or empty.
+func dateOnly(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return t.UTC().Format("2006-01-02")
 }

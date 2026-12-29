@@ -34,6 +34,9 @@ type ConsentServiceInterface interface {
 	// DeleteSavedDetails deletes the details from the ID the user chose to keep.
 	// Their verified status stays; it holds none of these details.
 	DeleteSavedDetails(db *gorm.DB, userID string) ServiceErrorInterface
+	// VerificationSummary tells a user what is verified and kept about them. It names the
+	// saved details, and never holds their values.
+	VerificationSummary(db *gorm.DB, userID string) (*repositories.VerificationSummary, ServiceErrorInterface)
 }
 
 type consentService struct {
@@ -185,4 +188,12 @@ func (svc *consentService) DeleteSavedDetails(db *gorm.DB, userID string) Servic
 	}
 	_ = svc.auditRepo.Create(db, &models.AuditLog{UserID: userID, Action: "saved_details_deleted", Details: []byte("{}")})
 	return nil
+}
+
+func (svc *consentService) VerificationSummary(db *gorm.DB, userID string) (*repositories.VerificationSummary, ServiceErrorInterface) {
+	summary, err := repositories.GetVerificationSummary(db, userID, time.Now())
+	if err != nil {
+		return nil, ErrInternalServer("read verification summary: " + err.Error())
+	}
+	return summary, nil
 }

@@ -18,6 +18,12 @@ func TestRoutes(t *testing.T) {
 	if h, _, _ := r.Lookup(http.MethodPost, "/internal/retention"); h == nil {
 		t.Fatal("POST /internal/retention is not routed")
 	}
+	// The user's own summary needs a sign-in, like the rest.
+	rec0 := httptest.NewRecorder()
+	r.ServeHTTP(rec0, httptest.NewRequest(http.MethodGet, "/api/sessions/details", nil))
+	if rec0.Code != http.StatusUnauthorized {
+		t.Fatalf("details without a sign-in: status %d, want 401", rec0.Code)
+	}
 	// The raw face image is no longer served.
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sessions/abc/liveness-image", nil))
