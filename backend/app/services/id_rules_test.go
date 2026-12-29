@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"user-authentication/config"
 	"user-authentication/lib/provider"
 )
 
@@ -58,7 +57,7 @@ func TestCheckDocument(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := validDL()
 			tc.change(&doc)
-			got, code := checkDocument(&doc, ruleDay)
+			got, code := checkDocument(&doc, ruleDay, false)
 			if code != tc.wantCode {
 				t.Fatalf("code = %q, want %q", code, tc.wantCode)
 			}
@@ -72,12 +71,12 @@ func TestCheckDocument(t *testing.T) {
 func TestCheckDocumentRegion(t *testing.T) {
 	doc := validDL()
 	doc.Region = "California"
-	got, _ := checkDocument(&doc, ruleDay)
+	got, _ := checkDocument(&doc, ruleDay, false)
 	if got.Region != "CA" {
 		t.Fatalf("region = %q, want CA", got.Region)
 	}
 	doc.DocumentType, doc.IssuingCountry = "idDocument.passport", "IND"
-	got, _ = checkDocument(&doc, ruleDay)
+	got, _ = checkDocument(&doc, ruleDay, false)
 	if got.Region != "IND" {
 		t.Fatalf("passport region = %q, want IND", got.Region)
 	}
@@ -135,7 +134,7 @@ func TestUnreadableField(t *testing.T) {
 // A photo in which no ID was found is unreadable, so it can be taken again,
 // not refused as the wrong kind of ID.
 func TestNoDocumentFoundIsUnreadable(t *testing.T) {
-	if _, code := checkDocument(&provider.DocumentData{}, time.Now()); code != CodeDocUnreadable {
+	if _, code := checkDocument(&provider.DocumentData{}, time.Now(), false); code != CodeDocUnreadable {
 		t.Errorf("got %q, want %q", code, CodeDocUnreadable)
 	}
 }
@@ -160,13 +159,9 @@ func TestFaceNearMiss(t *testing.T) {
 
 // Only for testing from outside the US: a foreign license is accepted, with no location.
 func TestNonUSLicensesWhenAllowed(t *testing.T) {
-	saved := config.Get().AllowNonUSLicenses
-	config.Get().AllowNonUSLicenses = true
-	t.Cleanup(func() { config.Get().AllowNonUSLicenses = saved })
-
 	doc := validDL()
 	doc.IssuingCountry, doc.Region, doc.Address = "IND", "MP", "A/E 1 Housing Board\nDHAR, MP"
-	checked, code := checkDocument(&doc, ruleDay)
+	checked, code := checkDocument(&doc, ruleDay, true)
 	if code != "" || checked.Type != DocDriversLicense || checked.Region != "IND" {
 		t.Fatalf("got %+v, %q", checked, code)
 	}

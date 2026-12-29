@@ -210,7 +210,7 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 	}
 
 	// 4. The ID rules: accepted type, readable, not expired, 18+.
-	checked, code := checkDocument(docData, now)
+	checked, code := checkDocument(docData, now, cfg.NonUSLicenseAllowed(params.UserID))
 	if code == CodeDocUnreadable {
 		// checked is empty here; the type as read, if any, is still worth logging.
 		return unreadable(docData.DocumentType, unreadableField(docData))

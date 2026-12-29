@@ -238,6 +238,34 @@ func TestVerificationFailures(t *testing.T) {
 	}
 }
 
+// A listed tester verifies with a license from outside the US; nobody else does.
+func TestNonUSLicenseTesters(t *testing.T) {
+	db := testDB(t)
+	tester, other := newUser(t, db), newUser(t, db)
+	saved := config.Get().NonUSLicenseTesters
+	config.Get().NonUSLicenseTesters = map[string]bool{tester: true}
+	t.Cleanup(func() { config.Get().NonUSLicenseTesters = saved })
+	indian := func() provider.DocumentData {
+		doc := testLicense()
+		doc.IssuingCountry, doc.Region, doc.State, doc.City, doc.PostalCode = "IND", "MP", "", "", ""
+		doc.Address = "Housing Board\nDHAR, MP"
+		return doc
+	}
+	face := &fakeFace{similarity: 92}
+
+	res, err := upload(db, face, indian(), tester, startedSession(t, db, tester, face))
+	if err != nil {
+		t.Fatalf("tester: %s %s", err.Code(), err.Description())
+	}
+	if res.DecisionStatus != "verified" || res.StateClaim != "" || res.CityClaim != "" {
+		t.Fatalf("tester: %+v, want verified without a location", res)
+	}
+	_, err = upload(db, face, indian(), other, startedSession(t, db, other, face))
+	if err == nil || err.Code() != CodeDocUnsupported {
+		t.Fatalf("other user: got %v, want %s", err, CodeDocUnsupported)
+	}
+}
+
 func TestSameIDOnTwoAccounts(t *testing.T) {
 	db := testDB(t)
 	doc := testLicense()
