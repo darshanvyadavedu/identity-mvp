@@ -13,6 +13,10 @@ type FaceProvider interface {
 	// Returns Complete=false while the session is still in progress.
 	GetLivenessResult(ctx context.Context, providerSessionID string) (*LivenessResult, error)
 
+	// DeleteLivenessSession deletes what the provider holds of a session, the selfie
+	// included. A session it no longer has is not an error.
+	DeleteLivenessSession(ctx context.Context, providerSessionID string) error
+
 	// CompareFaces compares a selfie (ref) against a document face image.
 	CompareFaces(ctx context.Context, refBytes, docBytes []byte) (*CompareFacesResult, error)
 

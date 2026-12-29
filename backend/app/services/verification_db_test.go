@@ -49,6 +49,8 @@ type fakeFace struct {
 	indexed    []string
 	deleted    []string
 	stored     []provider.StoredFace
+	ended      []string // provider sessions deleted
+	endErr     error
 }
 
 func (f *fakeFace) ListFaces(context.Context, string) ([]provider.StoredFace, error) {
@@ -57,6 +59,13 @@ func (f *fakeFace) ListFaces(context.Context, string) ([]provider.StoredFace, er
 
 func (f *fakeFace) CreateLivenessSession(context.Context, string) (*provider.CreateSessionResult, error) {
 	return &provider.CreateSessionResult{ProviderSessionID: "prov-" + uuid.NewString(), AuthToken: "tok"}, nil
+}
+
+func (f *fakeFace) DeleteLivenessSession(_ context.Context, id string) error {
+	if f.endErr == nil {
+		f.ended = append(f.ended, id)
+	}
+	return f.endErr
 }
 
 func (f *fakeFace) CompareFaces(context.Context, []byte, []byte) (*provider.CompareFacesResult, error) {
@@ -458,14 +467,16 @@ func TestSavedDetailsCanBeDeleted(t *testing.T) {
 	}
 }
 
-// Face templates go 3 years after the user's last interaction, and when the account
+// Face templates go 1 year after the user's last sign-in or verification, and when the account
 // is gone; an active user's template stays.
 func TestFaceTemplatesAreDeletedWhenNoLongerKept(t *testing.T) {
 	db := testDB(t)
 	now := time.Now()
 	idle, active := newUser(t, db), newUser(t, db)
-	fourYearsAgo := now.Add(-4 * 365 * 24 * time.Hour)
-	db.Exec(`UPDATE public.users SET created_at = ?, last_login_at = ? WHERE user_id = ?`, fourYearsAgo, fourYearsAgo, idle)
+	for user, days := range map[string]int{idle: 366, active: 364} {
+		at := now.AddDate(0, 0, -days)
+		db.Exec(`UPDATE public.users SET created_at = ?, last_login_at = ? WHERE user_id = ?`, at, at, user)
+	}
 	for user, faceID := range map[string]string{idle: "face-idle", active: "face-active"} {
 		if err := db.Exec(`INSERT INTO public.biometric_consents
 			(user_id, policy_version, consent_text_hash, provider_face_id) VALUES (?, '2026-12', 'h', ?)`,

@@ -14,8 +14,9 @@ import (
 )
 
 // FaceTemplateRetention is how long a face template is kept after the user's last
-// interaction with us, as the consent notice promises.
-const FaceTemplateRetention = 3 * 365 * 24 * time.Hour
+// sign-in or verification, as the consent notice promises. Renewing a session without
+// signing in again doesn't count.
+const FaceTemplateRetention = 365 * 24 * time.Hour
 
 // FaceCleanup is what PurgeFaceTemplates deleted.
 type FaceCleanup struct {
@@ -58,7 +59,7 @@ func PurgeFaceTemplates(ctx context.Context, db *gorm.DB, face provider.FaceProv
 			WHERE user_id = ? AND provider_face_id = ?`, now, h.UserID, h.FaceID).Error; err != nil {
 			return done, err
 		}
-		details, _ := json.Marshal(map[string]any{"reason": "inactive for 3 years"})
+		details, _ := json.Marshal(map[string]any{"reason": "inactive for 1 year"})
 		_ = repositories.NewAuditRepo().Create(db, &models.AuditLog{
 			UserID: h.UserID, Action: "face_template_expired", Details: details,
 		})

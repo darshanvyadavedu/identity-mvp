@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -108,6 +109,9 @@ func TestSelfieResultIsRecordedOnce(t *testing.T) {
 
 	if r, err := result(); err != nil || !r.Passed || images(db, session) != 1 {
 		t.Fatalf("first result: %+v %v", r, err)
+	}
+	if len(face.ended) != 1 || face.ended[0] != created.ProviderSessionID {
+		t.Errorf("provider sessions deleted: %v, want %s", face.ended, created.ProviderSessionID)
 	}
 	selfieAt(t, db, session, time.Now().Add(-time.Hour))
 	if r, err := result(); err != nil || !r.Complete || !r.Passed || r.LivenessConfidence != 90 {
@@ -224,5 +228,55 @@ func TestOldSessionTakesNoSelfie(t *testing.T) {
 		&GetLivenessResultParams{SessionID: created.SessionID, UserID: user})
 	if err == nil || err.Code() != CodeSessionExpired || face.polls != 0 || images(db, created.SessionID) != 0 {
 		t.Errorf("old session: %+v, asked %d times", err, face.polls)
+	}
+}
+
+// The provider's copy of a selfie goes too: when a delete failed, on the next clean-up,
+// and for a user who left, when the session ends. A running session is left alone.
+func TestCleanUpDeletesProviderSessions(t *testing.T) {
+	db := testDB(t)
+	ctx, face := context.Background(), &livenessFace{}
+	start := func() (user string, s *CreateSessionResult) {
+		user = newUser(t, db)
+		s, err := NewSessionService(ConfigureSessionFace(face)).CreateSession(ctx, db,
+			&CreateSessionParams{UserID: user, ConsentAccepted: true, PolicyVersion: CurrentPolicyVersion})
+		if err != nil {
+			t.Fatal(err.Description())
+		}
+		return user, s
+	}
+	user, failed := start()
+	_, left := start()
+	_, running := start()
+	db.Exec(`UPDATE public.verification_sessions SET created_at = ? WHERE session_id = ?`, time.Now().Add(-time.Hour), left.SessionID)
+
+	// The user's result doesn't depend on the delete.
+	face.endErr = errors.New("azure is down")
+	r, err := NewLivenessService(ConfigureLivenessFace(face)).GetLivenessResult(ctx, db,
+		&GetLivenessResultParams{SessionID: failed.SessionID, UserID: user})
+	if err != nil || !r.Passed {
+		t.Fatalf("result while the delete fails: %+v %v", r, err)
+	}
+	if err := CleanUp(ctx, db, face, time.Now()); err == nil {
+		t.Error("the clean-up hid that the provider failed")
+	}
+
+	face.endErr = nil
+	for range 2 { // the second run has nothing left to delete
+		if err := CleanUp(ctx, db, face, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	times := map[string]int{}
+	for _, id := range face.ended {
+		times[id]++
+	}
+	if times[failed.ProviderSessionID] != 1 || times[left.ProviderSessionID] != 1 || times[running.ProviderSessionID] != 0 {
+		t.Errorf("deleted: failed %d, left %d, running %d; want 1, 1, 0",
+			times[failed.ProviderSessionID], times[left.ProviderSessionID], times[running.ProviderSessionID])
+	}
+	// The selfie is still here to be matched with the ID.
+	if images(db, failed.SessionID) != 1 {
+		t.Error("our copy went too early")
 	}
 }

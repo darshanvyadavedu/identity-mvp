@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -27,6 +28,47 @@ const RetentionInterval = 7 * time.Minute
 
 // CodeSessionExpired ends a session that was not finished within CaptureLimit.
 const CodeSessionExpired = "SESSION_EXPIRED"
+
+// providerSessionLife is how long Azure keeps a session that is never deleted.
+const providerSessionLife = 48 * time.Hour
+
+// CleanUp deletes what is past its time here and at the provider.
+func CleanUp(ctx context.Context, db *gorm.DB, face provider.FaceProvider, now time.Time) error {
+	// First here: that ends the abandoned sessions, which the provider can then forget.
+	return errors.Join(PurgeCaptures(db, now), PurgeProviderSessions(ctx, db, face, now))
+}
+
+// PurgeProviderSessions deletes the provider's copy, the selfie included, of every
+// session that is past its selfie step. One failure doesn't stop the rest; the next run
+// tries it again, until the provider has deleted it by itself.
+func PurgeProviderSessions(ctx context.Context, db *gorm.DB, face provider.FaceProvider, now time.Time) error {
+	var held []struct{ SessionID, ProviderSessionID string }
+	if err := db.Raw(`
+		SELECT session_id, provider_session_id FROM public.verification_sessions
+		 WHERE provider_session_id <> '' AND status <> ? AND created_at > ?
+		 ORDER BY created_at LIMIT 100`,
+		models.SessionStatusPending, now.Add(-providerSessionLife)).Scan(&held).Error; err != nil {
+		return err
+	}
+	var errs []error
+	for _, h := range held {
+		errs = append(errs, deleteProviderSession(ctx, db, face, h.SessionID, h.ProviderSessionID))
+	}
+	return errors.Join(errs...)
+}
+
+// deleteProviderSession deletes the provider's copy of a session, then forgets its ID.
+// An ID that is still there means the copy may be too.
+func deleteProviderSession(ctx context.Context, db *gorm.DB, face provider.FaceProvider, sessionID, providerSessionID string) error {
+	if providerSessionID == "" {
+		return nil
+	}
+	if err := face.DeleteLivenessSession(ctx, providerSessionID); err != nil {
+		return err
+	}
+	return db.Exec(`UPDATE public.verification_sessions SET provider_session_id = NULL WHERE session_id = ?`,
+		sessionID).Error
+}
 
 // PurgeCaptures ends the sessions past CaptureLimit. It then deletes the images and
 // raw answers of every ended session, which also covers one whose own delete failed,
@@ -77,18 +119,18 @@ func PurgeCaptures(db *gorm.DB, now time.Time) error {
 	return err
 }
 
-// RunRetention clears captures now and then every RetentionInterval, and face
-// templates now and then every hour, until ctx ends. The service may sleep between
+// RunRetention runs CleanUp now and then every RetentionInterval, and with
+// cleanTemplates deletes face templates now and then every hour, until ctx ends. The service may sleep between
 // requests, so it also runs on every start, and Cloud Scheduler calls
 // POST /internal/retention.
-func RunRetention(ctx context.Context, db *gorm.DB, face provider.FaceProvider, collectionID string) {
+func RunRetention(ctx context.Context, db *gorm.DB, face provider.FaceProvider, collectionID string, cleanTemplates bool) {
 	captures := func() {
-		if err := PurgeCaptures(db, time.Now()); err != nil {
+		if err := CleanUp(ctx, db, face, time.Now()); err != nil {
 			slog.Error("[retention] purge failed", "error", err.Error())
 		}
 	}
 	templates := func() {
-		if face != nil {
+		if cleanTemplates {
 			logFaceCleanup(PurgeFaceTemplates(ctx, db, face, collectionID, time.Now()))
 		}
 	}

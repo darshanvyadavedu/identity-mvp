@@ -15,7 +15,6 @@ import (
 	"user-authentication/app/services"
 	"user-authentication/config"
 	"user-authentication/lib/db"
-	"user-authentication/lib/provider"
 	"user-authentication/lib/web/middlewares"
 	"user-authentication/lib/web/trace"
 	v1 "user-authentication/routes/v1"
@@ -37,11 +36,7 @@ func main() {
 	retention, stopRetention := context.WithCancel(context.Background())
 	defer stopRetention()
 	// Face templates are cleaned only where this database owns the face list.
-	var face provider.FaceProvider
-	if cfg.FaceTemplateCleanup {
-		face = services.ActiveFace()
-	}
-	go services.RunRetention(retention, db.Get(), face, cfg.CollectionID())
+	go services.RunRetention(retention, db.Get(), services.ActiveFace(), cfg.CollectionID(), cfg.FaceTemplateCleanup)
 
 	router := httprouter.New()
 	v1.Init(router)
