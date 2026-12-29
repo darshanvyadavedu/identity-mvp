@@ -1,6 +1,12 @@
 package provider
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrSessionGone is a liveness session the provider no longer has.
+var ErrSessionGone = errors.New("liveness session is gone")
 
 // FaceProvider handles liveness checks and all face operations.
 // Implemented by the AWS and Azure providers.
@@ -64,7 +70,7 @@ type LivenessResult struct {
 	ProviderStatus string  // raw status string from the provider
 	Verdict        string  // "live" | "failed"
 	Confidence     float64 // 0–100
-	ReferenceImage string  // data URL for DB storage
+	ReferenceImage string  // data URL; never stored
 	ReferenceBytes []byte  // raw JPEG for face comparison
 	RawResponse    []byte
 }

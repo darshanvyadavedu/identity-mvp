@@ -54,6 +54,16 @@ func (e *documentEndpoint) uploadDocument(req *web.Request) web.Response {
 		return web.ErrBadRequest("documentType must be drivers_license, state_id or passport")
 	}
 
+	// The details the user chose to keep, separated by commas, or empty for none. An older
+	// app doesn't send it and asks afterwards.
+	var details *[]string
+	if sent, ok := req.FormField("saveDetails"); ok {
+		details = &[]string{}
+		if sent != "" {
+			*details = strings.Split(sent, ",")
+		}
+	}
+
 	file, _, err := req.FormFile("file")
 	if err != nil {
 		return web.ErrBadRequest("file is required: " + err.Error())
@@ -70,6 +80,7 @@ func (e *documentEndpoint) uploadDocument(req *web.Request) web.Response {
 		UserID:     userID,
 		DocBytes:   docBytes,
 		ChosenType: chosenType,
+		Details:    details,
 	})
 	if svcErr != nil {
 		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
@@ -91,5 +102,6 @@ func (e *documentEndpoint) uploadDocument(req *web.Request) web.Response {
 			"passed":     result.FaceMatch.Passed,
 			"threshold":  result.FaceMatch.Threshold,
 		},
+		"detailsSaved": result.DetailsSaved,
 	}, true, http.StatusOK, web.API_V1)
 }

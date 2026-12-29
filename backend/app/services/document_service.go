@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -24,6 +25,10 @@ type UploadDocumentParams struct {
 	// ChosenType is the ID the user said they would photograph: DocDriversLicense,
 	// DocStateID or DocPassport. Empty (an older app) skips the check.
 	ChosenType string
+	// Details are the details from the ID to keep, encrypted, once verified. Nil (an
+	// older app) means the user is asked afterwards: the text read from the ID then
+	// waits CaptureLimit for StoreConsent. Otherwise that text is never stored.
+	Details *[]string
 }
 
 // UploadDocumentResult holds the output for UploadDocument. It carries only what the app
@@ -36,6 +41,7 @@ type UploadDocumentResult struct {
 	StateClaim     string // e.g. "CA, US"; empty for passports
 	CityClaim      string // e.g. "Tracy, CA, US"
 	FaceMatch      FaceMatchSummary
+	DetailsSaved   bool
 }
 
 // FaceMatchSummary is a lightweight summary returned to the caller.
@@ -56,6 +62,7 @@ type documentService struct {
 	hashRepo    repositories.IdentityHashRepoInterface
 	auditRepo   repositories.AuditRepoInterface
 	consentRepo repositories.BiometricConsentRepoInterface
+	detailsRepo repositories.ConsentRepoInterface
 	doc         provider.DocumentProvider
 	face        provider.FaceProvider
 	now         func() time.Time
@@ -82,6 +89,7 @@ func NewDocumentService(opts ...DocumentServiceOption) DocumentServiceInterface 
 		hashRepo:    repositories.NewIdentityHashRepo(),
 		auditRepo:   repositories.NewAuditRepo(),
 		consentRepo: repositories.NewBiometricConsentRepo(),
+		detailsRepo: repositories.NewConsentRepo(),
 		doc:         ActiveDoc(),
 		face:        ActiveFace(),
 		now:         time.Now,
@@ -146,6 +154,11 @@ func errSessionExpired() ServiceErrorInterface {
 func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, params *UploadDocumentParams) (*UploadDocumentResult, ServiceErrorInterface) {
 	cfg := config.Get()
 	now := svc.now()
+	if params.Details != nil {
+		if err := checkStorable(*params.Details); err != nil {
+			return nil, err
+		}
+	}
 
 	// 1. Load session and verify state.
 	session, err := svc.sessionRepo.GetBySessionAndUser(db, params.SessionID, params.UserID)
@@ -159,33 +172,38 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 		return nil, ErrCoded(CodeLivenessRequired, "Complete the live selfie check first.", http.StatusBadRequest)
 	}
 
-	// 2. Load liveness reference image from biometric check.
+	// Once decided, the provider's copy of the selfie, the only one, goes too. If this
+	// fails, the clean-up tries again. A dropped connection doesn't stop it.
+	forgetSelfie := func() {
+		if err := deleteProviderSession(context.WithoutCancel(ctx), db, svc.face, session.SessionID, session.ProviderSessionID); err != nil {
+			slog.Error("[document] deleting the provider's session failed", "error", err.Error())
+		}
+	}
+	expired := func() (*UploadDocumentResult, ServiceErrorInterface) {
+		_ = svc.sessionRepo.Finish(db, params.SessionID, string(models.DecisionStatusFailed), "", CodeSessionExpired)
+		if err := svc.checkRepo.PurgeSession(db, params.SessionID, false); err != nil {
+			slog.Error("[document] deleting an expired session's data failed", "error", err.Error())
+		}
+		forgetSelfie()
+		svc.audit(db, params, "session_expired", nil)
+		return nil, errSessionExpired()
+	}
+
+	// 2. The selfie counts only for CaptureLimit. After that it is deleted, and the
+	// user starts again with a new one.
 	livenessCheck, err := svc.checkRepo.GetBySessionAndType(db, params.SessionID, models.EntityTypeLiveness)
 	if err != nil {
 		return nil, ErrInternalServer("liveness check record not found")
 	}
-	// The selfie counts only for CaptureLimit. After that it is deleted, and the
-	// user starts again with a new one.
-	if now.Sub(livenessCheck.UpdatedAt) > CaptureLimit {
-		_ = svc.sessionRepo.Finish(db, params.SessionID, string(models.DecisionStatusFailed), "", CodeSessionExpired)
-		if err := svc.checkRepo.PurgeSession(db, params.SessionID, false); err != nil {
-			slog.Error("[document] deleting an expired selfie failed", "error", err.Error())
-		}
-		svc.audit(db, params, "session_expired", nil)
-		return nil, errSessionExpired()
-	}
-	if livenessCheck.ReferenceImage == "" {
-		return nil, ErrCoded(CodeLivenessRequired, "Complete the live selfie check first.", http.StatusBadRequest)
-	}
-	refBytes, err := dataURLToBytes(livenessCheck.ReferenceImage)
-	if err != nil {
-		return nil, ErrInternalServer("decode reference image: " + err.Error())
+	if now.Sub(livenessCheck.UpdatedAt) > CaptureLimit || session.ProviderSessionID == "" {
+		return expired()
 	}
 
 	// Every failure ends the session and deletes what was captured.
 	fail := func(code, docType string) (*UploadDocumentResult, ServiceErrorInterface) {
 		_ = svc.sessionRepo.Finish(db, params.SessionID, string(models.DecisionStatusFailed), docType, code)
 		_ = svc.checkRepo.PurgeSession(db, params.SessionID, false)
+		forgetSelfie()
 		svc.audit(db, params, "document_rejected", map[string]any{"reason": code, "documentType": docType})
 		status := http.StatusUnprocessableEntity
 		if code == CodeDuplicateIdentity {
@@ -251,8 +269,10 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 		return fail(code, checked.Type)
 	}
 	_ = svc.checkRepo.UpdateStatus(db, docCheck.CheckID, models.CheckStatusSucceeded)
-	entityJSON, _ := json.Marshal(docData)
-	_ = svc.checkRepo.UpdateEntityValue(db, docCheck.CheckID, entityJSON, nil, nil)
+	if params.Details == nil {
+		entityJSON, _ := json.Marshal(docData)
+		_ = svc.checkRepo.UpdateEntityValue(db, docCheck.CheckID, entityJSON, nil, nil)
+	}
 
 	// 5. One ID, one account: a blind index of the document's type, issuer and number.
 	docKey := checked.Type + "|" + checked.Region + "|" + normalizeDocNumber(docData.IDNumber)
@@ -274,7 +294,21 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 		}
 	}
 
-	// 6. Face match: the live selfie against the ID photo.
+	// 6. Face match: the live selfie against the ID photo. The selfie comes from the
+	// provider, and stays in memory only.
+	selfie, err := svc.face.GetLivenessResult(ctx, session.ProviderSessionID)
+	switch {
+	case errors.Is(err, provider.ErrSessionGone):
+		return expired()
+	case err != nil:
+		return nil, ErrBadGateway("get the selfie: " + err.Error())
+	case !selfie.Complete || selfie.Verdict != "live" || selfie.ReferenceImage == "":
+		return nil, ErrBadGateway("the provider sent no live selfie")
+	}
+	refBytes, err := dataURLToBytes(selfie.ReferenceImage)
+	if err != nil {
+		return nil, ErrInternalServer("decode the selfie: " + err.Error())
+	}
 	fmAttempts, _ := svc.checkRepo.CountBySessionAndType(db, params.SessionID, models.EntityTypeFaceMatch)
 	fmCheck, err := svc.checkRepo.Create(db, &models.BiometricCheck{
 		SessionID:     params.SessionID,
@@ -341,9 +375,20 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 		_ = svc.consentRepo.SetFaceID(db, session.ConsentID, faceID)
 	}
 
-	// 10. The decision is made: delete the images now. The text read from the ID stays only
-	// for the optional "save my details" step, and goes after CaptureLimit.
-	_ = svc.checkRepo.PurgeSession(db, params.SessionID, true)
+	// 10. The decision is made: the selfie goes now. With an older app, the text read from
+	// the ID stays for its "save my details" step, and goes after CaptureLimit.
+	forgetSelfie()
+	_ = svc.checkRepo.PurgeSession(db, params.SessionID, params.Details == nil)
+	saved := false
+	if params.Details != nil && len(*params.Details) > 0 {
+		// The user is verified either way.
+		if err := storeDetails(db, svc.detailsRepo, params.UserID, params.SessionID, *params.Details, docData); err != nil {
+			slog.Error("[document] saving the chosen details failed", "error", err.Error())
+		} else {
+			saved = true
+			svc.audit(db, params, "consent_stored", map[string]any{"fields": *params.Details})
+		}
+	}
 	svc.audit(db, params, "document_verified", map[string]any{
 		"documentType": checked.Type, "similarity": match.Similarity, "stateClaim": state != "",
 	})
@@ -356,6 +401,7 @@ func (svc *documentService) UploadDocument(ctx context.Context, db *gorm.DB, par
 		StateClaim:     state,
 		CityClaim:      city,
 		FaceMatch:      FaceMatchSummary{Similarity: match.Similarity, Passed: true, Threshold: match.Threshold},
+		DetailsSaved:   saved,
 	}, nil
 }
 

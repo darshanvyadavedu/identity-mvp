@@ -39,15 +39,15 @@ func CleanUp(ctx context.Context, db *gorm.DB, face provider.FaceProvider, now t
 }
 
 // PurgeProviderSessions deletes the provider's copy, the selfie included, of every
-// session that is past its selfie step. One failure doesn't stop the rest; the next run
+// session that has ended. One failure doesn't stop the rest; the next run
 // tries it again, until the provider has deleted it by itself.
 func PurgeProviderSessions(ctx context.Context, db *gorm.DB, face provider.FaceProvider, now time.Time) error {
 	var held []struct{ SessionID, ProviderSessionID string }
 	if err := db.Raw(`
 		SELECT session_id, provider_session_id FROM public.verification_sessions
-		 WHERE provider_session_id <> '' AND status <> ? AND created_at > ?
+		 WHERE provider_session_id <> '' AND status = ? AND created_at > ?
 		 ORDER BY created_at LIMIT 100`,
-		models.SessionStatusPending, now.Add(-providerSessionLife)).Scan(&held).Error; err != nil {
+		models.SessionStatusCompleted, now.Add(-providerSessionLife)).Scan(&held).Error; err != nil {
 		return err
 	}
 	var errs []error

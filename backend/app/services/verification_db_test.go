@@ -51,6 +51,7 @@ type fakeFace struct {
 	stored     []provider.StoredFace
 	ended      []string // provider sessions deleted
 	endErr     error
+	selfieErr  error
 }
 
 func (f *fakeFace) ListFaces(context.Context, string) ([]provider.StoredFace, error) {
@@ -66,6 +67,16 @@ func (f *fakeFace) DeleteLivenessSession(_ context.Context, id string) error {
 		f.ended = append(f.ended, id)
 	}
 	return f.endErr
+}
+
+func (f *fakeFace) GetLivenessResult(context.Context, string) (*provider.LivenessResult, error) {
+	if f.selfieErr != nil {
+		return nil, f.selfieErr
+	}
+	return &provider.LivenessResult{
+		Complete: true, Verdict: "live", Confidence: 90, ProviderStatus: "Succeeded",
+		ReferenceImage: "data:image/jpeg;base64,/9j/AA==",
+	}, nil
 }
 
 func (f *fakeFace) CompareFaces(context.Context, []byte, []byte) (*provider.CompareFacesResult, error) {
@@ -112,8 +123,7 @@ func startedSession(t *testing.T, db *gorm.DB, userID string, face *fakeFace) st
 	if gerr != nil {
 		t.Fatal(gerr)
 	}
-	img := "data:image/jpeg;base64,/9j/AA=="
-	if err := repositories.NewBiometricCheckRepo().UpdateEntityValue(db, check.CheckID, []byte(`{}`), nil, &img); err != nil {
+	if err := repositories.NewBiometricCheckRepo().UpdateEntityValue(db, check.CheckID, []byte(`{}`), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := repositories.NewVerificationSessionRepo().UpdateStatus(db, res.SessionID, string(models.SessionStatusLivenessPassed), ""); err != nil {
@@ -167,6 +177,9 @@ func TestVerificationPasses(t *testing.T) {
 	db.Raw("SELECT count(*) FROM public.biometric_checks WHERE session_id = ? AND raw_response IS NOT NULL", session).Scan(&raws)
 	if images != 0 || raws != 0 {
 		t.Fatalf("kept %d images and %d raw answers after the decision", images, raws)
+	}
+	if len(face.ended) != 1 || sessionState(t, db, user, session).ProviderSessionID != "" {
+		t.Fatalf("the provider's selfie was not deleted: %v", face.ended)
 	}
 	var faceID *string
 	db.Raw("SELECT provider_face_id FROM public.biometric_consents WHERE user_id = ?", user).Scan(&faceID)
@@ -234,8 +247,8 @@ func TestVerificationFailures(t *testing.T) {
 			var kept int64
 			db.Raw(`SELECT count(*) FROM public.biometric_checks WHERE session_id = ?
 				AND (reference_image IS NOT NULL OR raw_response IS NOT NULL OR (entity_type = 'doc_scan' AND entity_value IS NOT NULL))`, session).Scan(&kept)
-			if kept != 0 {
-				t.Fatalf("kept captured data after a failure")
+			if kept != 0 || len(face.ended) != 1 {
+				t.Fatalf("kept captured data after a failure: %d here, deleted at the provider: %v", kept, face.ended)
 			}
 			if ok, _ := repositories.IsVerified(db, user, testDay); ok {
 				t.Fatal("verified after a failure")
@@ -525,6 +538,9 @@ func TestFaceNearMissCanBeRetaken(t *testing.T) {
 	_, err := upload(db, face, testLicense(), user, session)
 	if err == nil || err.Code() != CodeFaceRetake || err.HttpStatus() != http.StatusUnprocessableEntity {
 		t.Fatalf("near miss: got %v, want %s", err, CodeFaceRetake)
+	}
+	if len(face.ended) != 0 {
+		t.Fatal("the selfie went before the retake")
 	}
 	face.similarity = 75
 	if _, err := upload(db, face, testLicense(), user, session); err != nil {

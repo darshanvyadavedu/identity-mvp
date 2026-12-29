@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,12 +22,9 @@ type livenessFace struct {
 	polls int
 }
 
-func (f *livenessFace) GetLivenessResult(context.Context, string) (*provider.LivenessResult, error) {
+func (f *livenessFace) GetLivenessResult(ctx context.Context, id string) (*provider.LivenessResult, error) {
 	f.polls++
-	return &provider.LivenessResult{
-		Complete: true, Verdict: "live", Confidence: 90, ProviderStatus: "Succeeded",
-		ReferenceImage: "data:image/jpeg;base64,/9j/AA==",
-	}, nil
+	return f.fakeFace.GetLivenessResult(ctx, id)
 }
 
 // selfieAt says the session's selfie passed at the given time.
@@ -79,8 +77,8 @@ func TestLateIDEndsTheSessionAndDeletesTheSelfie(t *testing.T) {
 			t.Fatalf("late ID: %+v", err)
 		}
 	}
-	if n := images(db, session); n != 0 {
-		t.Errorf("%d selfie images left", n)
+	if len(face.ended) != 1 {
+		t.Errorf("selfies deleted: %v, want one", face.ended)
 	}
 	s := sessionState(t, db, user, session)
 	if s.Status != models.SessionStatusCompleted || s.DecisionStatus != models.DecisionStatusFailed || s.FailureReason != CodeSessionExpired {
@@ -91,7 +89,7 @@ func TestLateIDEndsTheSessionAndDeletesTheSelfie(t *testing.T) {
 	}
 }
 
-// Asking for the result again must not store the selfie again, restart its time
+// The selfie is never stored. Asking for the result again must not restart its time
 // limit, or reopen a session that has ended.
 func TestSelfieResultIsRecordedOnce(t *testing.T) {
 	db := testDB(t)
@@ -107,11 +105,11 @@ func TestSelfieResultIsRecordedOnce(t *testing.T) {
 		return svc.GetLivenessResult(context.Background(), db, &GetLivenessResultParams{SessionID: session, UserID: user})
 	}
 
-	if r, err := result(); err != nil || !r.Passed || images(db, session) != 1 {
+	if r, err := result(); err != nil || !r.Passed || images(db, session) != 0 {
 		t.Fatalf("first result: %+v %v", r, err)
 	}
-	if len(face.ended) != 1 || face.ended[0] != created.ProviderSessionID {
-		t.Errorf("provider sessions deleted: %v, want %s", face.ended, created.ProviderSessionID)
+	if len(face.ended) != 0 {
+		t.Error("the selfie went before the ID was checked")
 	}
 	selfieAt(t, db, session, time.Now().Add(-time.Hour))
 	if r, err := result(); err != nil || !r.Complete || !r.Passed || r.LivenessConfidence != 90 {
@@ -153,15 +151,17 @@ func TestCleanUpEndsOnlyStaleSelfies(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := PurgeCaptures(db, now); err != nil {
+	if err := CleanUp(context.Background(), db, face, now); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]struct {
 		session string
-		images  int64
-	}{"stale": {stale, 0}, "in grace": {grace, 1}, "fresh": {fresh, 1}, "leftover": {leftover, 0}} {
-		if got := images(db, want.session); got != want.images {
-			t.Errorf("%s: %d images, want %d", name, got, want.images)
+		selfie  bool
+	}{"stale": {stale, false}, "in grace": {grace, true}, "fresh": {fresh, true}, "leftover": {leftover, false}} {
+		var held bool
+		db.Raw(`SELECT provider_session_id IS NOT NULL FROM public.verification_sessions WHERE session_id = ?`, want.session).Scan(&held)
+		if held != want.selfie {
+			t.Errorf("%s: selfie held %v, want %v", name, held, want.selfie)
 		}
 	}
 	if s := sessionState(t, db, staleUser, stale); s.FailureReason != CodeSessionExpired {
@@ -231,31 +231,25 @@ func TestOldSessionTakesNoSelfie(t *testing.T) {
 	}
 }
 
-// The provider's copy of a selfie goes too: when a delete failed, on the next clean-up,
-// and for a user who left, when the session ends. A running session is left alone.
+// The provider's selfie goes when the ID is decided; when that delete failed, on the next
+// clean-up; and for a user who left, when the session ends. A running session is left alone.
 func TestCleanUpDeletesProviderSessions(t *testing.T) {
 	db := testDB(t)
-	ctx, face := context.Background(), &livenessFace{}
-	start := func() (user string, s *CreateSessionResult) {
+	ctx, face := context.Background(), &fakeFace{similarity: 40}
+	start := func() (user, session, provider string) {
 		user = newUser(t, db)
-		s, err := NewSessionService(ConfigureSessionFace(face)).CreateSession(ctx, db,
-			&CreateSessionParams{UserID: user, ConsentAccepted: true, PolicyVersion: CurrentPolicyVersion})
-		if err != nil {
-			t.Fatal(err.Description())
-		}
-		return user, s
+		session = startedSession(t, db, user, face)
+		return user, session, sessionState(t, db, user, session).ProviderSessionID
 	}
-	user, failed := start()
-	_, left := start()
-	_, running := start()
-	db.Exec(`UPDATE public.verification_sessions SET created_at = ? WHERE session_id = ?`, time.Now().Add(-time.Hour), left.SessionID)
+	user, session, failed := start()
+	_, leftSession, left := start()
+	_, _, running := start()
+	selfieAt(t, db, leftSession, time.Now().Add(-time.Hour))
 
-	// The user's result doesn't depend on the delete.
+	// The user's answer doesn't depend on the delete.
 	face.endErr = errors.New("azure is down")
-	r, err := NewLivenessService(ConfigureLivenessFace(face)).GetLivenessResult(ctx, db,
-		&GetLivenessResultParams{SessionID: failed.SessionID, UserID: user})
-	if err != nil || !r.Passed {
-		t.Fatalf("result while the delete fails: %+v %v", r, err)
+	if _, err := upload(db, face, testLicense(), user, session); err == nil || err.Code() != CodeFaceMismatch {
+		t.Fatalf("answer while the delete fails: %+v", err)
 	}
 	if err := CleanUp(ctx, db, face, time.Now()); err == nil {
 		t.Error("the clean-up hid that the provider failed")
@@ -271,12 +265,59 @@ func TestCleanUpDeletesProviderSessions(t *testing.T) {
 	for _, id := range face.ended {
 		times[id]++
 	}
-	if times[failed.ProviderSessionID] != 1 || times[left.ProviderSessionID] != 1 || times[running.ProviderSessionID] != 0 {
-		t.Errorf("deleted: failed %d, left %d, running %d; want 1, 1, 0",
-			times[failed.ProviderSessionID], times[left.ProviderSessionID], times[running.ProviderSessionID])
+	if times[failed] != 1 || times[left] != 1 || times[running] != 0 {
+		t.Errorf("deleted: failed %d, left %d, running %d; want 1, 1, 0", times[failed], times[left], times[running])
 	}
-	// The selfie is still here to be matched with the ID.
-	if images(db, failed.SessionID) != 1 {
-		t.Error("our copy went too early")
+}
+
+// A selfie the provider no longer has means starting again. When the provider is only
+// down, the session and the selfie stay for another try.
+func TestSelfieMissingAtTheProvider(t *testing.T) {
+	db := testDB(t)
+	user, face := newUser(t, db), &fakeFace{similarity: 92, selfieErr: errors.New("azure is down")}
+	session := startedSession(t, db, user, face)
+	if _, err := upload(db, face, testLicense(), user, session); err == nil || err.HttpStatus() != http.StatusBadGateway {
+		t.Fatalf("provider down: %+v", err)
+	}
+	if s := sessionState(t, db, user, session); s.Status != models.SessionStatusLivenessPassed || len(face.ended) != 0 {
+		t.Errorf("provider down ended the session: %+v", s)
+	}
+	face.selfieErr = provider.ErrSessionGone
+	if _, err := upload(db, face, testLicense(), user, session); err == nil || err.Code() != CodeSessionExpired {
+		t.Fatalf("selfie gone: %+v", err)
+	}
+}
+
+// An app that asks first never has the ID's text stored, only the chosen details.
+func TestDetailsChosenBeforeTheID(t *testing.T) {
+	db := testDB(t)
+	cfg := config.Get()
+	secret, key := cfg.HMACSecret, cfg.EncryptionKey
+	cfg.HMACSecret, cfg.EncryptionKey = "test", strings.Repeat("ab", 32)
+	t.Cleanup(func() { cfg.HMACSecret, cfg.EncryptionKey = secret, key })
+	for _, tc := range []struct {
+		fields []string
+		saved  int64
+	}{{[]string{}, 0}, {[]string{"first_name", "dob"}, 2}} {
+		user, face := newUser(t, db), &fakeFace{similarity: 92}
+		session := startedSession(t, db, user, face)
+		svc := NewDocumentService(ConfigureDocProviders(fakeDoc{testLicense()}, face), ConfigureDocClock(func() time.Time { return testDay }))
+		res, err := svc.UploadDocument(context.Background(), db,
+			&UploadDocumentParams{SessionID: session, UserID: user, DocBytes: []byte("jpeg"), Details: &tc.fields})
+		if err != nil {
+			t.Fatal(err.Description())
+		}
+		var text, saved, plain int64
+		db.Raw(`SELECT count(entity_value) FROM public.biometric_checks WHERE session_id = ? AND entity_type = 'doc_scan'`, session).Scan(&text)
+		db.Raw(`SELECT count(*), count(*) FILTER (WHERE encrypted_value IN ('Ann', '1990-04-02')) FROM public.verified_data WHERE user_id = ?`, user).Row().Scan(&saved, &plain)
+		if text != 0 || saved != tc.saved || plain != 0 || res.DetailsSaved != (tc.saved > 0) {
+			t.Errorf("%v: ID text %d, saved %d, unencrypted %d, reported %v", tc.fields, text, saved, plain, res.DetailsSaved)
+		}
+	}
+	// Refused before anything is read.
+	_, err := NewDocumentService(ConfigureDocProviders(nil, nil)).UploadDocument(context.Background(), db,
+		&UploadDocumentParams{Details: &[]string{"address"}})
+	if err == nil || err.HttpStatus() != http.StatusBadRequest {
+		t.Errorf("address: %+v", err)
 	}
 }

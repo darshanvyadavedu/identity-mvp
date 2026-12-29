@@ -49,7 +49,7 @@ func (c *faceClient) createLivenessSession(ctx context.Context, userID string) (
 	body, _ := json.Marshal(createLivenessSessionRequest{
 		LivenessOperationMode:        "PassiveActive",
 		DeviceCorrelationID:          userID,
-		AuthTokenTimeToLiveInSeconds: 600,
+		AuthTokenTimeToLiveInSeconds: 900, // the ID is photographed first; as long as services.CaptureLimit
 		EnableSessionImage:           true,
 	})
 	resp, err := c.do(ctx, http.MethodPost,
@@ -88,6 +88,9 @@ type livenessSessionResult struct {
 func (c *faceClient) getLivenessResult(ctx context.Context, providerSessionID string) (*provider.LivenessResult, error) {
 	raw, err := c.do(ctx, http.MethodGet,
 		"/face/"+faceAPIVersion+"/detectLiveness-sessions/"+providerSessionID, "", nil)
+	if errors.Is(err, errNotFound) {
+		return nil, provider.ErrSessionGone
+	}
 	if err != nil {
 		return nil, err
 	}

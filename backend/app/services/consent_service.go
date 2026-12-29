@@ -84,9 +84,52 @@ var storableFields = map[string]bool{
 	"first_name": true, "last_name": true, "dob": true, "expiry_date": true, "issuing_country": true,
 }
 
-func (svc *consentService) StoreConsent(ctx context.Context, db *gorm.DB, params *StoreConsentParams) (*StoreConsentResult, ServiceErrorInterface) {
-	cfg := config.Get()
+func checkStorable(fields []string) ServiceErrorInterface {
+	for _, f := range fields {
+		if !storableFields[f] {
+			return ErrBadRequest(fmt.Sprintf("%q can't be stored", f))
+		}
+	}
+	return nil
+}
 
+// storeDetails keeps the chosen fields of an ID, encrypted, each with a record of the
+// user's choice. All or nothing.
+func storeDetails(db *gorm.DB, repo repositories.ConsentRepoInterface, userID, sessionID string, fields []string, doc *provider.DocumentData) error {
+	values := map[string]string{
+		"first_name":      doc.FirstName,
+		"last_name":       doc.LastName,
+		"dob":             doc.DOB,
+		"expiry_date":     doc.Expiry,
+		"issuing_country": doc.IssuingCountry,
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		for _, field := range fields {
+			if values[field] == "" {
+				continue
+			}
+			consent, err := repo.CreateConsent(tx, &models.ConsentRecord{
+				UserID: userID, SessionID: sessionID, FieldName: field, Consented: true,
+			})
+			if err != nil {
+				return fmt.Errorf("store consent for %s: %w", field, err)
+			}
+			cipherB64, ivB64, err := encryptAESGCM(values[field], config.Get().EncryptionKey)
+			if err != nil {
+				return fmt.Errorf("encrypt %s: %w", field, err)
+			}
+			if _, err := repo.CreateVerifiedData(tx, &models.VerifiedData{
+				UserID: userID, SessionID: sessionID, ConsentID: consent.ConsentID,
+				FieldName: field, EncryptedValue: cipherB64, EncryptionIV: ivB64,
+			}); err != nil {
+				return fmt.Errorf("store verified data for %s: %w", field, err)
+			}
+		}
+		return nil
+	})
+}
+
+func (svc *consentService) StoreConsent(ctx context.Context, db *gorm.DB, params *StoreConsentParams) (*StoreConsentResult, ServiceErrorInterface) {
 	// 1. Load and validate session.
 	session, err := svc.sessionRepo.GetBySessionAndUser(db, params.SessionID, params.UserID)
 	if err != nil {
@@ -95,10 +138,8 @@ func (svc *consentService) StoreConsent(ctx context.Context, db *gorm.DB, params
 	if session.DecisionStatus != models.DecisionStatusVerified {
 		return nil, ErrBadRequest(fmt.Sprintf("session is not verified (current: %s)", session.DecisionStatus))
 	}
-	for _, f := range params.Fields {
-		if !storableFields[f] {
-			return nil, ErrBadRequest(fmt.Sprintf("%q can't be stored", f))
-		}
+	if err := checkStorable(params.Fields); err != nil {
+		return nil, err
 	}
 
 	// 2. The text read from the ID, kept only for CaptureLimit for this step.
@@ -118,47 +159,9 @@ func (svc *consentService) StoreConsent(ctx context.Context, db *gorm.DB, params
 	var extracted provider.DocumentData
 	_ = json.Unmarshal(docCheck.EntityValue, &extracted)
 
-	fieldValues := map[string]string{
-		"first_name":      extracted.FirstName,
-		"last_name":       extracted.LastName,
-		"dob":             extracted.DOB,
-		"expiry_date":     extracted.Expiry,
-		"issuing_country": extracted.IssuingCountry,
-	}
-
 	// 3. Store consent_records + encrypted verified_data.
-	for _, fieldName := range params.Fields {
-		value := fieldValues[fieldName]
-		if value == "" {
-			continue
-		}
-
-		consent, err := svc.consentRepo.CreateConsent(db, &models.ConsentRecord{
-			UserID:    params.UserID,
-			SessionID: params.SessionID,
-			FieldName: fieldName,
-			Consented: true,
-		})
-		if err != nil {
-			return nil, ErrInternalServer(fmt.Sprintf("store consent for %s: %v", fieldName, err))
-		}
-
-		cipherB64, ivB64, encErr := encryptAESGCM(value, cfg.EncryptionKey)
-		if encErr != nil {
-			return nil, ErrInternalServer(fmt.Sprintf("encrypt %s: %v", fieldName, encErr))
-		}
-
-		_, err = svc.consentRepo.CreateVerifiedData(db, &models.VerifiedData{
-			UserID:         params.UserID,
-			SessionID:      params.SessionID,
-			ConsentID:      consent.ConsentID,
-			FieldName:      fieldName,
-			EncryptedValue: cipherB64,
-			EncryptionIV:   ivB64,
-		})
-		if err != nil {
-			return nil, ErrInternalServer(fmt.Sprintf("store verified data for %s: %v", fieldName, err))
-		}
+	if err := storeDetails(db, svc.consentRepo, params.UserID, params.SessionID, params.Fields, &extracted); err != nil {
+		return nil, ErrInternalServer(err.Error())
 	}
 
 	// 4. Done with the text read from the ID.
