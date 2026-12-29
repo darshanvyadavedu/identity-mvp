@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -592,5 +593,50 @@ func TestWrongIDTypeIsRefused(t *testing.T) {
 	}
 	if err := send(DocDriversLicense); err != nil {
 		t.Fatalf("license sent as a license: %v", err)
+	}
+}
+
+// The summary is about the caller only, names what is kept, and forgets it when it goes.
+func TestVerificationSummary(t *testing.T) {
+	db := testDB(t)
+	cfg := config.Get()
+	secret, key := cfg.HMACSecret, cfg.EncryptionKey
+	cfg.HMACSecret, cfg.EncryptionKey = "test", strings.Repeat("ab", 32)
+	t.Cleanup(func() { cfg.HMACSecret, cfg.EncryptionKey = secret, key })
+	summary := func(user string) repositories.VerificationSummary {
+		s, err := NewConsentService().VerificationSummary(db, user)
+		if err != nil {
+			t.Fatal(err.Description())
+		}
+		return *s
+	}
+	me, other := newUser(t, db), newUser(t, db)
+	face := &fakeFace{similarity: 92}
+	session := startedSession(t, db, me, face)
+	svc := NewDocumentService(ConfigureDocProviders(fakeDoc{testLicense()}, face), ConfigureDocClock(func() time.Time { return testDay }))
+	if _, err := svc.UploadDocument(context.Background(), db, &UploadDocumentParams{
+		SessionID: session, UserID: me, DocBytes: []byte("jpeg"), Details: &[]string{"dob", "first_name"},
+	}); err != nil {
+		t.Fatal(err.Description())
+	}
+
+	s := summary(me)
+	if !s.Verified || s.DocumentType != DocDriversLicense || s.State != "CA, US" || s.City != "Tracy, CA, US" || !s.FaceTemplate ||
+		s.ExpiresAt == nil || s.ExpiresAt.UTC().Format("2006-01-02") != "2030-04-02" ||
+		strings.Join(s.SavedFields, ",") != "dob,first_name" {
+		t.Errorf("verified: %+v", s)
+	}
+	if s := summary(other); s.Verified || s.ExpiresAt != nil || s.DocumentType != "" || s.State != "" || s.FaceTemplate || len(s.SavedFields) != 0 {
+		t.Errorf("another user: %+v", s)
+	}
+
+	if err := NewConsentService().DeleteSavedDetails(db, me); err != nil {
+		t.Fatal(err.Description())
+	}
+	yesterday := time.Now().Add(-24 * time.Hour)
+	db.Exec(`UPDATE public.users SET id_verification_expires_at = ? WHERE user_id = ?`, yesterday, me)
+	db.Exec(`UPDATE public.user_claims SET expires_at = ? WHERE user_id = ?`, yesterday, me)
+	if s := summary(me); s.Verified || s.ExpiresAt == nil || s.State != "" || len(s.SavedFields) != 0 {
+		t.Errorf("expired, details deleted: %+v", s)
 	}
 }

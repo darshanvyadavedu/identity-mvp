@@ -77,6 +77,8 @@ Errors are `{"success": false, "error": {"code": "...", "description": "..."}}`.
 |--------|------|-------------|
 | `POST` | `/api/sessions` | Create a liveness session (body: biometric consent) |
 | `DELETE` | `/api/sessions/consent` | Withdraw biometric consent and delete the face template |
+| `GET` | `/api/sessions/details` | What is verified and kept about the caller; names saved details, never their values |
+| `DELETE` | `/api/sessions/details` | Delete the saved details |
 | `GET` | `/api/sessions/:sessionId/result` | Poll liveness result |
 | `POST` | `/api/documents` | Upload ID document (OCR, ID rules, face match, decision) |
 | `POST` | `/api/sessions/:sessionId/consent` | Optionally store chosen details, encrypted |

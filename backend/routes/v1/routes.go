@@ -26,6 +26,7 @@ func Init(router *httprouter.Router) {
 			"  POST /api/sessions                                        — create liveness session (needs biometric consent)\n"+
 			"  DELETE /api/sessions/consent                              — withdraw biometric consent, delete face template\n"+
 			"  DELETE /api/sessions/details                              — delete the saved details from the ID\n"+
+			"  GET  /api/sessions/details                                — what is verified and kept about the caller\n"+
 			"  GET  /api/sessions/:sessionId/result                      — fetch liveness result\n"+
 			"  POST /api/documents                                       — upload ID document\n"+
 			"  POST /api/sessions/:sessionId/consent                     — store consent & verified data\n\n"+
@@ -49,6 +50,10 @@ func Init(router *httprouter.Router) {
 
 	router.DELETE("/api/sessions/details",
 		web.Serve(commonMiddlewares, endpoints.DeleteSavedDetailsEndpoint()))
+
+	// GET /api/sessions/details
+	router.GET("/api/sessions/:sessionId",
+		web.Serve(commonMiddlewares, endpoints.VerificationSummaryEndpoint()))
 
 	router.GET("/api/sessions/:sessionId/result",
 		web.Serve(commonMiddlewares, endpoints.GetLivenessResultEndpoint()))
