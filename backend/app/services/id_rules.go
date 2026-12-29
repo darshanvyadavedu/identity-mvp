@@ -4,7 +4,6 @@ import (
 	"strings"
 	"time"
 
-	"user-authentication/config"
 	"user-authentication/lib/provider"
 )
 
@@ -44,8 +43,9 @@ type checkedDocument struct {
 }
 
 // checkDocument applies the ID rules to what was read from the document. It returns the
-// failure code, or "" when the document is acceptable on the given day.
-func checkDocument(doc *provider.DocumentData, now time.Time) (checkedDocument, string) {
+// failure code, or "" when the document is acceptable on the given day. Driver's licenses
+// from outside the US are refused unless allowNonUS.
+func checkDocument(doc *provider.DocumentData, now time.Time, allowNonUS bool) (checkedDocument, string) {
 	// No ID found in the photo at all: blurry, cut off or glare, not a wrong ID.
 	if strings.TrimSpace(doc.DocumentType) == "" {
 		return checkedDocument{}, CodeDocUnreadable
@@ -56,7 +56,7 @@ func checkDocument(doc *provider.DocumentData, now time.Time) (checkedDocument, 
 		return checkedDocument{}, CodeDocUnsupported
 	}
 	foreignLicense := docType == DocDriversLicense && !usLicense(doc, country)
-	if foreignLicense && !config.Get().AllowNonUSLicenses {
+	if foreignLicense && !allowNonUS {
 		return checkedDocument{}, CodeDocUnsupported
 	}
 	if strings.TrimSpace(doc.IDNumber) == "" {

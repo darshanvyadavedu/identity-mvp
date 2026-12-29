@@ -17,7 +17,7 @@ A user must be verified to like posts (social-api checks `users.id_verified` and
 
 ### Rules
 
-- Accepted IDs: US driver's license, US state ID, passport (any country). 18 or older. Not expired. A license with no country read counts as US only if it names a US state or ZIP code. `ALLOW_NON_US_LICENSES=on` accepts licenses from other countries, with no state or city claims, for testing outside the US; never turn it on in production. The app sends the ID the user chose (`documentType`); a photo of a different ID is refused with `DOC_WRONG_TYPE` and may be retaken within the 3-photo limit.
+- Accepted IDs: US driver's license, US state ID, passport (any country). 18 or older. Not expired. A license with no country read counts as US only if it names a US state or ZIP code. `ALLOW_NON_US_LICENSES=on` accepts licenses from other countries, with no state or city claims, for testing outside the US; never turn it on in production. There, list the testers in `NON_US_LICENSE_TESTERS` instead (see [Testers outside the US](#testers-outside-the-us)). The app sends the ID the user chose (`documentType`); a photo of a different ID is refused with `DOC_WRONG_TYPE` and may be retaken within the 3-photo limit.
 - One ID and one face per account (blind index of type + issuer + number; face search).
 - At most 5 sessions per user per 24 hours (`VERIFICATION_ATTEMPTS_PER_DAY`; 0 means no limit).
 - The selfie must match the ID photo with a similarity of at least 0.55 (`FACE_MATCH_THRESHOLD`, between 0 and 1). A score up to 0.10 below the cutoff is a near miss: the user may take the ID photo again (`FACE_RETAKE`), within the 3-photo limit. Lower scores fail.
@@ -29,6 +29,22 @@ A user must be verified to like posts (social-api checks `users.id_verified` and
   the face template.
 - Retention: face images, raw provider answers and ID text are deleted at the decision and never
   kept past 24 hours (`public.purge_identity_data()`, hourly via pg_cron, officials-infra 0008).
+
+### Testers outside the US
+
+Production accepts US driver's licenses only. To let a tester verify with one from another country (an Indian
+driving licence, say), add their user ID to `NON_US_LICENSE_TESTERS`. Every other rule still applies to them, and
+everyone else stays US-only. Aadhaar and PAN cards are not accepted. A passport from any country needs no setting.
+
+The list is a setting of the Cloud Run service, not of this repository, and deploys keep it. This command replaces
+the whole list, so name every tester, separated by spaces:
+
+```bash
+gcloud run services update identity-service --project causal-scarab-465420-n2 --region us-central1 \
+  --update-env-vars "NON_US_LICENSE_TESTERS=<user-id> <user-id>"
+```
+
+To end testing, use `--remove-env-vars NON_US_LICENSE_TESTERS`. Testers stay verified until their ID expires.
 
 ### Error codes
 

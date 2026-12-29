@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
+	"unicode"
 )
 
 // Provider identifies which biometric/document provider to use.
@@ -89,6 +91,12 @@ type Config struct {
 	// or city claims.
 	AllowNonUSLicenses bool
 
+	// NonUSLicenseTesters are the users whose driver's license may be from outside
+	// the US, so testers abroad can verify in production. NON_US_LICENSE_TESTERS:
+	// user IDs, separated by spaces or commas; none by default. The other rules
+	// still apply, and such a license gets no state or city claims.
+	NonUSLicenseTesters map[string]bool
+
 	// GoogleCloudProject, when set, makes request logs link to Cloud Trace.
 	GoogleCloudProject string
 }
@@ -147,8 +155,24 @@ func load() *Config {
 		FaceMatchThreshold:  getenvFraction("FACE_MATCH_THRESHOLD", DefaultFaceMatchThreshold),
 		FaceTemplateCleanup: os.Getenv("FACE_TEMPLATE_CLEANUP") == "on",
 		AllowNonUSLicenses:  os.Getenv("ALLOW_NON_US_LICENSES") == "on",
+		NonUSLicenseTesters: userIDs(os.Getenv("NON_US_LICENSE_TESTERS")),
 		GoogleCloudProject:  os.Getenv("GOOGLE_CLOUD_PROJECT"),
 	}
+}
+
+// NonUSLicenseAllowed reports whether the user may verify with a driver's license
+// from outside the US.
+func (c *Config) NonUSLicenseAllowed(userID string) bool {
+	return c.AllowNonUSLicenses || c.NonUSLicenseTesters[strings.ToLower(userID)]
+}
+
+// userIDs reads a list of user IDs separated by spaces or commas.
+func userIDs(list string) map[string]bool {
+	ids := map[string]bool{}
+	for _, id := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		ids[strings.ToLower(id)] = true
+	}
+	return ids
 }
 
 // CollectionID returns the provider-specific face collection/list identifier.
