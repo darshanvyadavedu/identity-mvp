@@ -39,6 +39,15 @@ func (r *Request) ParseMultipartForm(maxMemory int64) error {
 	return r.raw.ParseMultipartForm(maxMemory)
 }
 
+// FormField returns a multipart form's field, and whether it was sent at all. Call
+// ParseMultipartForm first.
+func (r *Request) FormField(key string) (string, bool) {
+	if r.raw.MultipartForm == nil || len(r.raw.MultipartForm.Value[key]) == 0 {
+		return "", false
+	}
+	return r.raw.MultipartForm.Value[key][0], true
+}
+
 func (r *Request) FormFile(key string) (multipart.File, *multipart.FileHeader, error) {
 	return r.raw.FormFile(key)
 }

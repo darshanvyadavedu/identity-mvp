@@ -100,8 +100,8 @@ func (svc *livenessService) GetLivenessResult(ctx context.Context, db *gorm.DB, 
 		return nil, ErrNotFound("session not found")
 	}
 
-	// A decided selfie is not read again. That would store the image once more, restart
-	// its time limit, and reopen a session that has ended.
+	// A decided selfie is not read again. That would restart its time limit, and
+	// reopen a session that has ended.
 	if session.Status != models.SessionStatusPending {
 		return svc.recordedResult(db, session)
 	}
@@ -148,19 +148,14 @@ func (svc *livenessService) GetLivenessResult(ctx context.Context, db *gorm.DB, 
 	// 4. Find the biometric check for this session.
 	check, _ := svc.checkRepo.GetBySessionAndType(db, params.SessionID, models.EntityTypeLiveness)
 
-	// 5. Save entity value + reference image.
+	// 5. Save the verdict. The selfie itself is never stored: the provider keeps it
+	// until the ID is checked.
 	if check != nil {
 		entityJSON, _ := json.Marshal(models.LivenessEntityValue{
 			Verdict:    verdict,
 			Confidence: confidence / 100.0,
 		})
-		// The face image is kept only to match it against the ID, and only if the check passed.
-		// The provider's raw answer is never stored.
-		var refImg *string
-		if verdict == "live" {
-			refImg = &result.ReferenceImage
-		}
-		err = svc.checkRepo.UpdateEntityValue(db, check.CheckID, entityJSON, nil, refImg)
+		err = svc.checkRepo.UpdateEntityValue(db, check.CheckID, entityJSON, nil, nil)
 		if err != nil {
 			return nil, ErrInternalServer("save liveness result: " + err.Error())
 		}
@@ -175,9 +170,9 @@ func (svc *livenessService) GetLivenessResult(ctx context.Context, db *gorm.DB, 
 		_ = svc.sessionRepo.UpdateStatus(db, params.SessionID, string(sessionStatus), string(decisionStatus))
 	}
 
-	// 7. The provider's copy of the selfie is no longer needed. If this fails, the
+	// 7. A failed selfie is of no more use to the provider either. If this fails, the
 	// clean-up tries again.
-	if verdict == "live" || verdict == "failed" {
+	if verdict == "failed" {
 		if err := deleteProviderSession(ctx, db, svc.face, session.SessionID, session.ProviderSessionID); err != nil {
 			slog.Error("[liveness] deleting the provider's session failed", "error", err.Error())
 		}

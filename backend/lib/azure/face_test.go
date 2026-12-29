@@ -2,9 +2,12 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"user-authentication/lib/provider"
 )
 
 func TestDeleteLivenessSession(t *testing.T) {
@@ -23,5 +26,14 @@ func TestDeleteLivenessSession(t *testing.T) {
 		if (err == nil) != ok {
 			t.Errorf("status %d: error %v", status, err)
 		}
+	}
+}
+
+func TestLivenessResultOfAGoneSession(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	c := &faceClient{endpoint: srv.URL, key: "k"}
+	if _, err := c.getLivenessResult(context.Background(), "abc"); !errors.Is(err, provider.ErrSessionGone) {
+		t.Errorf("got %v", err)
 	}
 }

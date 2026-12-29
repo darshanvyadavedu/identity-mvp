@@ -24,14 +24,14 @@ A user must be verified to like posts (social-api checks `users.id_verified` and
 - Up to 3 photos of the ID per session: an unreadable one returns `DOC_RETAKE` and keeps the selfie; the 3rd ends the session with `DOC_UNREADABLE`.
 - Face templates are deleted 1 year after the user's last sign-in or verification, and when the account no longer exists. This runs hourly only with `FACE_TEMPLATE_CLEANUP=on`: set it only where this database and the face list (`AZURE_FACE_LIST_ID`) belong to the same environment, because every template whose user this database doesn't have is deleted. Never share a face list between environments.
 - Everything captured lasts 15 minutes at most (`CaptureLimit`), plus the time until the next clean-up:
-  - The ID must be sent within 15 minutes of the passed selfie. After that the session ends with `SESSION_EXPIRED`, the selfie image is deleted, and the user starts again, which counts as another session. A session with no selfie ends the same way, 15 minutes after it started.
-  - The text read from the ID can be saved ("save my details") for 15 minutes after the ID was read, then it is deleted (`DETAILS_EXPIRED`).
-  - Azure's copy of the selfie session is deleted as soon as the result is saved here; Azure would keep it for 48 hours. The clean-up retries a delete that failed. `provider_session_id` is empty once it is gone.
-  - The clean-up, `POST /internal/retention`, deletes what was abandoned. Cloud Scheduler calls it every 7 minutes, so it is gone after about 23 minutes at the latest. Set the schedule up once with `deploy/setup-retention-schedule.sh`. It also runs when the service starts and every 7 minutes while it is awake.
-- Biometric consent (`app/services/consent/<version>.txt`, current `2027-01`; `2026-12` is still accepted from older apps) is stored in
+  - The ID must be sent within 15 minutes of the passed selfie. After that the session ends with `SESSION_EXPIRED`, the selfie is deleted at Azure, and the user starts again, which counts as another session. A session with no selfie ends the same way, 15 minutes after it started.
+  - The selfie is never stored here. Azure keeps it with its liveness session; `POST /api/documents` reads it into memory, compares it with the ID, and deletes the session at Azure once decided. Azure would keep it for 48 hours. The clean-up ends abandoned sessions and retries a delete that failed. `provider_session_id` is empty once the selfie is gone.
+  - The app asks which details to keep before it sends the ID (`saveDetails`), so the text read from the ID is never stored, only the chosen details, encrypted. An app that doesn't send `saveDetails` can save them for 15 minutes after the ID was read, then the text is deleted (`DETAILS_EXPIRED`).
+  - The clean-up, `POST /internal/retention`, deletes what was abandoned. Cloud Scheduler calls it every 7 minutes, so it is gone after about 23 minutes at the latest. The schedule was set up with `deploy/setup-retention-schedule.sh`. It also runs when the service starts and every 7 minutes while it is awake.
+- Biometric consent (`app/services/consent/<version>.txt`, current `2027-02`; `2026-12` and `2027-01` are still accepted from older apps) is stored in
   `biometric_consents` before any capture. `DELETE /api/sessions/consent` withdraws it and deletes
   the face template.
-- Retention: face images, raw provider answers and ID text are deleted at the decision and never
+- Retention: face images, raw provider answers and ID text are never stored, or are deleted at the decision, and never
   kept past the limit above. `public.purge_identity_data()` (officials-infra 0008) is a second,
   24-hour clean-up inside the database, for where pg_cron is on; production does not have it on yet.
 
@@ -57,7 +57,7 @@ Errors are `{"success": false, "error": {"code": "...", "description": "..."}}`.
 
 | Code | Status | When |
 |------|--------|------|
-| `BIOMETRIC_CONSENT_REQUIRED` | 400 | `POST /api/sessions` without `{"biometricConsent":{"accepted":true,"policyVersion":"2027-01"}}` |
+| `BIOMETRIC_CONSENT_REQUIRED` | 400 | `POST /api/sessions` without `{"biometricConsent":{"accepted":true,"policyVersion":"2027-02"}}` |
 | `ALREADY_VERIFIED` | 409 | the user is verified and it hasn't expired |
 | `TOO_MANY_ATTEMPTS` | 429 | more sessions in 24 hours than `VERIFICATION_ATTEMPTS_PER_DAY` |
 | `LIVENESS_REQUIRED` | 400 | a document before a passed liveness check |

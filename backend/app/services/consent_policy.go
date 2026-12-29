@@ -8,15 +8,14 @@ import (
 
 // CurrentPolicyVersion is the biometric consent text users must accept before capture.
 // A new version is a new file in consent/ and a new value here; the app shows the same text.
-const CurrentPolicyVersion = "2027-01"
+const CurrentPolicyVersion = "2027-02"
 
-// previousPolicyVersion is still accepted, so ID checks keep working in apps that show
-// that text. Everything it promises still holds: its limits are longer. Remove it when
-// those apps are gone.
-const previousPolicyVersion = "2026-12"
+// previousPolicies are still accepted, so ID checks keep working in apps that show those
+// texts. Everything they promise still holds. Remove them when those apps are gone.
+var previousPolicies = map[string]bool{"2026-12": true, "2027-01": true}
 
 func acceptedPolicy(version string) bool {
-	return version == CurrentPolicyVersion || version == previousPolicyVersion
+	return version == CurrentPolicyVersion || previousPolicies[version]
 }
 
 //go:embed consent/*.txt

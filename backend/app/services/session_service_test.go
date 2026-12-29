@@ -66,12 +66,14 @@ func TestConsentTextIsEmbedded(t *testing.T) {
 
 // Installed apps show the previous text until they are updated.
 func TestPreviousConsentIsStillAccepted(t *testing.T) {
-	for version, want := range map[string]bool{CurrentPolicyVersion: true, previousPolicyVersion: true, "2020-01": false, "": false} {
+	for version, want := range map[string]bool{CurrentPolicyVersion: true, "2026-12": true, "2027-01": true, "2020-01": false, "": false} {
 		if acceptedPolicy(version) != want {
 			t.Errorf("%q accepted: %v, want %v", version, !want, want)
 		}
 	}
-	if _, ok := ConsentText(previousPolicyVersion); !ok {
-		t.Error("the previous text is gone, so its hash can't be stored")
+	for version := range previousPolicies {
+		if _, ok := ConsentText(version); !ok {
+			t.Errorf("the text of %s is gone, so its hash can't be stored", version)
+		}
 	}
 }
