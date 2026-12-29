@@ -267,6 +267,9 @@ func (c *faceClient) deleteFace(ctx context.Context, faceListID, persistedFaceID
 	_, err := c.do(ctx, http.MethodDelete,
 		fmt.Sprintf("/face/"+faceV10APIVersion+"/facelists/%s/persistedFaces/%s", faceListID, persistedFaceID),
 		"", nil)
+	if errors.Is(err, errNotFound) {
+		return nil // already deleted
+	}
 	return err
 }
 

@@ -86,3 +86,23 @@ func (e *sessionEndpoint) revokeConsent(req *web.Request) web.Response {
 	}
 	return web.NewResponse(map[string]any{"revoked": true}, true, http.StatusOK, web.API_V1)
 }
+
+// DeleteIDDataEndpoint returns a handler for DELETE /api/sessions/data.
+func DeleteIDDataEndpoint(opts ...SessionEndpointOption) func(*web.Request) web.Response {
+	e := &sessionEndpoint{svc: services.NewSessionService()}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e.deleteIDData
+}
+
+func (e *sessionEndpoint) deleteIDData(req *web.Request) web.Response {
+	userID := req.Header("X-User-ID")
+	if userID == "" {
+		return web.ErrBadRequest("X-User-ID header is required")
+	}
+	if svcErr := e.svc.DeleteIDData(req.Context(), db.Get(), userID); svcErr != nil {
+		return web.ErrWithCode(svcErr.Code(), svcErr.Description(), svcErr.HttpStatus())
+	}
+	return web.NewResponse(map[string]any{"deleted": true}, true, http.StatusOK, web.API_V1)
+}

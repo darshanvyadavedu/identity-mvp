@@ -26,9 +26,9 @@ A user must be verified to like posts (social-api checks `users.id_verified` and
 - Everything captured lasts 15 minutes at most (`CaptureLimit`), plus the time until the next clean-up:
   - The ID must be sent within 15 minutes of the passed selfie. After that the session ends with `SESSION_EXPIRED`, the selfie is deleted at Azure, and the user starts again, which counts as another session. A session with no selfie ends the same way, 15 minutes after it started.
   - The selfie is never stored here. Azure keeps it with its liveness session; `POST /api/documents` reads it into memory, compares it with the ID, and deletes the session at Azure once decided. Azure would keep it for 48 hours. The clean-up ends abandoned sessions and retries a delete that failed. `provider_session_id` is empty once the selfie is gone.
-  - The app asks which details to keep before it sends the ID (`saveDetails`), so the text read from the ID is never stored, only the chosen details, encrypted. An app that doesn't send `saveDetails` can save them for 15 minutes after the ID was read, then the text is deleted (`DETAILS_EXPIRED`).
+  - The app sends an empty `saveDetails` with the ID, so no text read from it is stored. Older apps list the details the user chose there; only those are stored, encrypted. An app that doesn't send `saveDetails` can save them for 15 minutes after the ID was read, then the text is deleted (`DETAILS_EXPIRED`).
   - The clean-up, `POST /internal/retention`, deletes what was abandoned. Cloud Scheduler calls it every 7 minutes, so it is gone after about 23 minutes at the latest. The schedule was set up with `deploy/setup-retention-schedule.sh`. It also runs when the service starts and every 7 minutes while it is awake.
-- Biometric consent (`app/services/consent/<version>.txt`, current `2027-02`; `2026-12` and `2027-01` are still accepted from older apps) is stored in
+- Biometric consent (`app/services/consent/<version>.txt`, current `2027-03`; `2026-12`, `2027-01` and `2027-02` are still accepted from older apps) is stored in
   `biometric_consents` before any capture. `DELETE /api/sessions/consent` withdraws it and deletes
   the face template.
 - Retention: face images, raw provider answers and ID text are never stored, or are deleted at the decision, and never
@@ -57,7 +57,7 @@ Errors are `{"success": false, "error": {"code": "...", "description": "..."}}`.
 
 | Code | Status | When |
 |------|--------|------|
-| `BIOMETRIC_CONSENT_REQUIRED` | 400 | `POST /api/sessions` without `{"biometricConsent":{"accepted":true,"policyVersion":"2027-02"}}` |
+| `BIOMETRIC_CONSENT_REQUIRED` | 400 | `POST /api/sessions` without `{"biometricConsent":{"accepted":true,"policyVersion":"2027-03"}}` |
 | `ALREADY_VERIFIED` | 409 | the user is verified and it hasn't expired |
 | `TOO_MANY_ATTEMPTS` | 429 | more sessions in 24 hours than `VERIFICATION_ATTEMPTS_PER_DAY` |
 | `LIVENESS_REQUIRED` | 400 | a document before a passed liveness check |
@@ -76,8 +76,9 @@ Errors are `{"success": false, "error": {"code": "...", "description": "..."}}`.
 | Method | Path | Description |
 |--------|------|-------------|
 | `POST` | `/api/sessions` | Create a liveness session (body: biometric consent) |
-| `DELETE` | `/api/sessions/consent` | Withdraw biometric consent and delete the face template |
+| `DELETE` | `/api/sessions/consent` | Withdraw biometric consent and delete the face template; stays verified. Older apps only |
 | `GET` | `/api/sessions/details` | What is verified and kept about the caller; names saved details, never their values |
+| `DELETE` | `/api/sessions/data` | Delete everything the ID check kept (face template, state, city, saved details, document code); the user is no longer verified. Needs officials-infra 0012 |
 | `DELETE` | `/api/sessions/details` | Delete the saved details |
 | `GET` | `/api/sessions/:sessionId/result` | Poll liveness result |
 | `POST` | `/api/documents` | Upload ID document (OCR, ID rules, face match, decision) |

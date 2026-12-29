@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -51,6 +53,7 @@ type fakeFace struct {
 	deleted    []string
 	stored     []provider.StoredFace
 	ended      []string // provider sessions deleted
+	deleteErr  error
 	endErr     error
 	selfieErr  error
 }
@@ -97,8 +100,10 @@ func (f *fakeFace) IndexFace(_ context.Context, _ []byte, _, userID string) (str
 }
 
 func (f *fakeFace) DeleteFace(_ context.Context, _, faceID string) error {
-	f.deleted = append(f.deleted, faceID)
-	return nil
+	if f.deleteErr == nil {
+		f.deleted = append(f.deleted, faceID)
+	}
+	return f.deleteErr
 }
 
 type fakeDoc struct{ data provider.DocumentData }
@@ -638,5 +643,87 @@ func TestVerificationSummary(t *testing.T) {
 	db.Exec(`UPDATE public.user_claims SET expires_at = ? WHERE user_id = ?`, yesterday, me)
 	if s := summary(me); s.Verified || s.ExpiresAt == nil || s.State != "" || len(s.SavedFields) != 0 {
 		t.Errorf("expired, details deleted: %+v", s)
+	}
+}
+
+// One delete removes everything an ID check kept, ends "verified", touches nobody else, and
+// lets the same person verify again. When the provider fails, nothing is deleted.
+func TestDeleteIDData(t *testing.T) {
+	db := testDB(t)
+	cfg := config.Get()
+	secret, key := cfg.HMACSecret, cfg.EncryptionKey
+	cfg.HMACSecret, cfg.EncryptionKey = "test", strings.Repeat("ab", 32)
+	t.Cleanup(func() { cfg.HMACSecret, cfg.EncryptionKey = secret, key })
+	me, other := newUser(t, db), newUser(t, db)
+	face := &fakeFace{similarity: 92}
+	doc := testLicense()
+	verify := func(user string, doc provider.DocumentData) {
+		t.Helper()
+		session := startedSession(t, db, user, face)
+		svc := NewDocumentService(ConfigureDocProviders(fakeDoc{doc}, face), ConfigureDocClock(func() time.Time { return testDay }))
+		if _, err := svc.UploadDocument(context.Background(), db, &UploadDocumentParams{
+			SessionID: session, UserID: user, DocBytes: []byte("jpeg"), Details: &[]string{"dob"},
+		}); err != nil {
+			t.Fatal(err.Description())
+		}
+	}
+	// How many rows still say something from the ID.
+	kept := func(user string) (n int64) {
+		t.Helper()
+		if err := db.Raw(`SELECT
+			(SELECT count(*) FROM public.users WHERE user_id = @u AND (id_verified OR id_verified_at IS NOT NULL OR id_verification_expires_at IS NOT NULL)) +
+			(SELECT count(*) FROM public.user_claims WHERE user_id = @u) +
+			(SELECT count(*) FROM public.verified_data WHERE user_id = @u) +
+			(SELECT count(*) FROM public.identity_hashes WHERE user_id = @u) +
+			(SELECT count(*) FROM public.verification_sessions WHERE user_id = @u AND document_type IS NOT NULL) +
+			(SELECT count(*) FROM public.biometric_checks WHERE user_id = @u AND entity_value IS NOT NULL) +
+			(SELECT count(*) FROM public.biometric_consents WHERE user_id = @u AND (provider_face_id IS NOT NULL OR revoked_at IS NULL))`,
+			sql.Named("u", user)).Scan(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	verify(me, doc)
+	verify(other, testLicense())
+	mine, others := kept(me), kept(other)
+	if mine < 8 {
+		t.Fatalf("only %d rows kept before the delete: the count misses some", mine)
+	}
+	svc := NewSessionService(ConfigureSessionFace(face), ConfigureSessionClock(func() time.Time { return testDay }))
+
+	face.deleteErr = errors.New("provider down")
+	if err := svc.DeleteIDData(context.Background(), db, me); err == nil || err.HttpStatus() != http.StatusBadGateway {
+		t.Fatalf("provider down: %v", err)
+	}
+	if n := kept(me); n != mine {
+		t.Fatalf("%d of %d rows left after a failed delete", n, mine)
+	}
+
+	face.deleteErr = nil
+	if err := svc.DeleteIDData(context.Background(), db, me); err != nil {
+		t.Fatal(err.Description())
+	}
+	if n := kept(me); n != 0 || len(face.deleted) != 1 || face.deleted[0] != "face-"+me {
+		t.Fatalf("%d rows left, templates deleted: %v", n, face.deleted)
+	}
+	if n := kept(other); n != others {
+		t.Fatalf("another user has %d of %d rows left", n, others)
+	}
+	if ok, _ := repositories.IsVerified(db, me, testDay); ok {
+		t.Fatal("still verified")
+	}
+	// That consent was given and withdrawn stays on record.
+	var record int64
+	db.Raw(`SELECT count(*) FROM public.biometric_consents WHERE user_id = ? AND revoked_at IS NOT NULL`, me).Scan(&record)
+	if record != 1 {
+		t.Fatalf("consent records: %d, want 1", record)
+	}
+	// Again changes nothing, and the same ID can verify again.
+	if err := svc.DeleteIDData(context.Background(), db, me); err != nil {
+		t.Fatal(err.Description())
+	}
+	verify(me, doc)
+	if ok, _ := repositories.IsVerified(db, me, testDay); !ok {
+		t.Fatal("could not verify again")
 	}
 }
